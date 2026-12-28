@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
@@ -507,7 +507,7 @@ test("keeps a saved PDF's warnings when the online images option changes", async
 for (const [columns, terms] of [[3, 18], [4, 11], [8, 5]] as const) {
   test(`fits ${columns} long formulas in one table row`, async ({ app, page, dir }) => {
     const sum = Array.from({ length: terms }, (_, i) => `a_{${i % 9}}`).join("+");
-    const cells = Array.from({ length: columns }, (_, i) => `$\\frac{${sum}}{2}+Z_{${i}}$`);
+    const cells = Array.from({ length: columns }, (_, i) => `$\\sqrt{${sum}}+Z_{${i}}$`);
     const source = write(dir, "a.md", `Bodytext\n\n|${" h |".repeat(columns)}\n|${"---|".repeat(columns)}\n| ${cells.join(" | ")} |`);
     const target = path.join(dir, "a.pdf");
     await answerDialogs(app, [[source]], target);
@@ -568,19 +568,68 @@ test("continues long formulas in parentheses on the next line, at full size", as
   }
 });
 
+test("writes long numerators in several lines, at full size", async ({ app, page, dir }) => {
+  const sum = Array.from({ length: 40 }, (_, i) => `a_{${i}}`).join(" + ");
+  const source = write(dir, "a.md", `$$\nS = \\frac{${sum} + \\text{END}}{2}\n$$\n\n$$\n{${sum} + \\text{FIN} \\over 2}\n$$`);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.locator("li")).toContainText("Saved as a.pdf");
+  await expect(page.locator("li")).not.toContainText("warning");
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+  for (const mark of ["END", "FIN"]) {
+    expect(items.find((item) => item.str.includes(mark))!.height).toBeGreaterThan(12);
+  }
+});
+
+test("keeps splitting long parentheses that have a wide fraction inside", async ({ app, page, dir }) => {
+  const terms = (count: number) => Array.from({ length: count }, (_, i) => `\\text{monthly costs ${i}}`).join(" + ");
+  const source = write(dir, "a.md", `$$\nP = \\left( \\frac{${terms(5)}}{12} + ${terms(7)} + \\text{END} \\right)\n$$`);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.locator("li")).toContainText("Saved as a.pdf");
+  await expect(page.locator("li")).not.toContainText("warning");
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+  expect(items.find((item) => item.str.includes("END"))!.height).toBeGreaterThan(9);
+});
+
+test("finds the sections of a linked document again in each batch", async ({ app, page, dir }) => {
+  const image = (height: number) => write(dir, "p.svg", `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="${height}"/>`);
+  image(100);
+  const first = write(dir, "first.md", "[go](second.md#end)");
+  const second = write(dir, "second.md", "![p](p.svg)\n\n![p](p.svg)\n\n## End");
+  const outs = ["one", "two"].map((name) => path.join(dir, name));
+  for (const out of outs) mkdirSync(out);
+  await answerDialogs(app, [[first, second], ...outs.map((out) => [out])]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  for (const [index, expected] of [1, 3].entries()) {
+    await page.getByRole("button", { name: "Convert 2 files to PDF" }).click();
+    await expect.poll(() => existsSync(path.join(outs[index]!, "second.pdf"))).toBe(true);
+    const pdf = await readPdf(path.join(outs[index]!, "first.pdf"));
+    expect(pdf.pages[0]!.annotations[0]!.unsafeUrl).toBe(`./second.pdf#page=${expected}&nameddest=end`);
+    await expect(page.getByRole("button", { name: "Convert 2 files to PDF" })).toBeEnabled();
+    image(900);
+  }
+});
+
 test("judges the size of formulas on the chosen page", async ({ app, page, dir }) => {
   const sum = Array.from({ length: 29 }, () => "abc").join("+");
-  const source = write(dir, "a.md", `$$\n\\frac{${sum}}{2}\n$$`);
+  const source = write(dir, "a.md", `$$\n\\sqrt{${sum}}\n$$`);
   await answerDialogs(app, [[source]]);
   await page.getByRole("button", { name: "Add files…" }).click();
-  await expect(page.getByRole("status")).toContainText("Formula too wide");
+  await expect(page.getByRole("status")).toContainText("Formula too wide to be printed at a readable size in portrait");
   await page.getByLabel("Orientation").selectOption("landscape");
   await expect(page.getByRole("status")).toBeHidden();
 });
 
 test("links files and the PDFs converted together", async ({ app, page, dir }) => {
-  const first = write(dir, "in/first.md", "[next](second.md#x) [data](data/d%20(1).csv) [up](../up.txt) [gone](gone.md) [me](first.md#end)\n\n## End");
-  const second = write(dir, "in/second.md", "# Second");
+  const first = write(dir, "in/first.md", "[next](second.md#año-2) [data](data/d%20(1).csv) [up](../up.txt) [gone](gone.md) [me](first.md#end)\n\n## End");
+  const second = write(dir, "in/second.md", `# Second\n\n${"x\n\n".repeat(60)}## Año 2`);
   write(dir, "in/data/d (1).csv", "1");
   write(dir, "up.txt", "1");
   const out = path.join(dir, "out");
@@ -603,12 +652,15 @@ test("links files and the PDFs converted together", async ({ app, page, dir }) =
   expect(pdf.outline).toEqual(["End"]);
   const links = pdf.pages[0]!.annotations.filter((annotation) => annotation.subtype === "Link");
   expect(links.map((link) => link.unsafeUrl ?? "internal")).toEqual([
-    "./second%20%281%29.pdf",
+    "./second%20%281%29.pdf#page=3&nameddest=a%25C3%25B1o-2",
     "./../in/data/d%20%281%29.csv",
     "./../up.txt",
     "internal",
   ]);
   expect(readFileSync(path.join(out, "first.pdf"), "latin1")).not.toContain(".invalid");
+  const document = await getDocument({ data: new Uint8Array(readFileSync(path.join(out, "second (1).pdf"))), verbosity: 0 }).promise;
+  const [target] = (await document.getDestination("a%C3%B1o-2")) as [Parameters<typeof document.getPageIndex>[0]];
+  expect(await document.getPageIndex(target)).toBe(2);
 });
 
 test("can turn formulas between dollar signs off, and remembers it", async ({ app, page, dir }) => {
@@ -625,7 +677,7 @@ test("can turn formulas between dollar signs off, and remembers it", async ({ ap
 
 test("judges formulas by their printed size, wherever they are", async ({ app, page, dir }) => {
   const sum = (count: number) => Array.from({ length: count }, () => "abc").join("+");
-  const wide = (count: number) => `\\dfrac{${sum(count)}}{2}`;
+  const wide = (count: number) => `\\sqrt{${sum(count)}}`;
   const limit = "\\frac{a\\hspace{30em}\\hspace{26.5em}b}{2}";
   const files = {
     heading: [`# T $${wide(16)}$\n\nBodytext`, false],

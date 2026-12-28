@@ -1,4 +1,5 @@
 import katex from "katex";
+import { CANNOT_REGROUP, COLOR, SIZE } from "./fractions";
 
 // In em. Without a limit, \rule and similar commands can fill thousands of pages.
 const MAX_SIZE = 40;
@@ -12,10 +13,6 @@ export function formulaHeight(html: string): number {
 // Total height that each size covers, in em. KaTeX also takes the largest for content a bit taller than it.
 const DELIMITER_SIZES = [[1.2, "big"], [1.8, "Big"], [2.4, "bigg"], [3.3, "Bigg"]] as const;
 const MAX_PAIRS = 50;
-
-// These act until the end of their group, so without \left and \right they would reach further.
-const REACHES_FURTHER =
-  /\\(?:over|atop|choose|brace|brack|above|\w+withdelims|color|(?:display|text|script|scriptscript)style|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|rm|bf|it|sf|tt|cal|[egx]?def|g?let|futurelet|global|long|(?:re)?newcommand|providecommand)(?![a-zA-Z])/;
 
 type Part = string | { text: string; open: string; content: string; close: string };
 
@@ -66,8 +63,10 @@ export async function loosenDelimiters(
         continue;
       }
       const inner = splitPairs(part.content);
-      const reaches = inner.some((inside) => typeof inside === "string" && REACHES_FURTHER.test(inside));
-      const box = reaches || ++measured > MAX_PAIRS ? undefined : await measure(part.text);
+      const direct = inner.filter((inside) => typeof inside === "string").join(" ");
+      const [colors, resizes] = [COLOR.test(direct), SIZE.test(direct)];
+      const stays = CANNOT_REGROUP.test(direct) || (resizes && (colors || /\\middle(?![a-zA-Z])/.test(direct)));
+      const box = stays || ++measured > MAX_PAIRS ? undefined : await measure(part.text);
       const size = box && box.width > limit && DELIMITER_SIZES.find(([covered]) => box.height <= covered)?.[1];
       if (!size) {
         result += part.text;
@@ -76,7 +75,11 @@ export async function loosenDelimiters(
       const middle = inner.map((inside) =>
         typeof inside === "string" ? inside.replace(/\\middle(?![a-zA-Z])/g, `\\${size}`) : inside,
       );
-      result += `\\${size}l${part.open}${await loosen(middle)}\\${size}r${part.close}`;
+      const [open, content, close] = [`\\${size}l${part.open}`, await loosen(middle), `\\${size}r${part.close}`];
+      // A color also reaches the closing delimiter, but a size does not.
+      if (colors) result += `\\begingroup${open}${content}${close}\\endgroup `;
+      else if (resizes) result += `${open}\\begingroup ${content}\\endgroup${close}`;
+      else result += open + content + close;
     }
     return result;
   };

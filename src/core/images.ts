@@ -23,7 +23,14 @@ export type ResolveImage = (src: string) => string | undefined;
 export function createImageResolver(
   baseDir: string,
   { online } = { online: true },
-): { resolve: ResolveImage; warnings: string[] } {
+): {
+  resolve: ResolveImage;
+  warnings: string[];
+  /** The images that the document asks for over http. */
+  insecure: () => string[];
+  /** Puts the content of an image in place of its address. */
+  use: (src: string, data: string) => void;
+} {
   const warnings: string[] = [];
   const resolved = new Map<string, string | undefined>();
 
@@ -38,8 +45,9 @@ export function createImageResolver(
       if (!online) return warn("Online images are turned off, so some images are missing.");
       if (/^https:/i.test(src)) return src;
       // Nearly every server answers to https too, and nobody can alter or read that on the way.
+      // For the others, `insecure` tells what can be downloaded separately.
       const secure = src.replace(/^http:/i, "https:").replace(/^(https:\/\/[^/?#]*):80(?=[/?#]|$)/, "$1");
-      return URL.canParse(secure) ? secure : warn(`Image address is not valid: ${src}`);
+      return URL.canParse(src) && URL.canParse(secure) ? secure : warn(`Image address is not valid: ${src}`);
     }
 
     let file: string;
@@ -64,5 +72,10 @@ export function createImageResolver(
     if (!resolved.has(src)) resolved.set(src, load(src));
     return resolved.get(src);
   };
-  return { resolve, warnings };
+  return {
+    resolve,
+    warnings,
+    insecure: () => [...resolved].flatMap(([src, address]) => (address && /^http:/i.test(src) ? src : [])),
+    use: (src, data) => void resolved.set(src, data),
+  };
 }

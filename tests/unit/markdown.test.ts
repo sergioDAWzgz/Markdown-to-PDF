@@ -132,12 +132,67 @@ describe("renderMarkdown", () => {
     "regex ^[a-z]+$ matches [^0-9]",
     "use ^[A-Z a-z]* or ^[0-9 ]{2}",
     "starts ^[abc] and x^[n] and ^[aeiou]",
+    "find '^[Idem]' or /^[Nota]/ or ^[Warn]ing",
     "both foo^[a-z] and ^[A-Za-z ab cd]",
     "grep '^[abc]' file and '^[Ee]rror' or '^[[:space:]]'",
     "matches ^[[:alpha:][:digit:]] only or ^[^abc def]",
   ])("leaves the regular expressions in %j alone", (source) => {
     expect(render(source).html).toBe(`<p>${source}</p>\n`);
   });
+
+  it.each(["Text ^[Ibid.].", "Text ^[*Idem*]", "Text^[p. 5]", "Text^[Ibid.]?", "Text^[Nota]*", "Text ^[Ver p. 12]."])(
+    "reads short inline footnotes: %s",
+    (source) => {
+      expect(render(source).html).toContain("footnote-ref");
+    },
+  );
+
+  it.each([
+    ["10$^2$ m and cm$^{-1}$", ["^2", "^{-1}"]],
+    ["H$_2$O, SO$_4^{2-}$, Na$^+$ and 20$^\\circ$C", ["_2", "_4^{2-}", "^+", "^\\circ"]],
+    ["about 3$\\times 10^5$ people", ["\\times 10^5"]],
+  ])("reads formulas attached to text: %s", (source, expected) => {
+    expect(formulas(source).map((formula) => formula[1])).toEqual(expected);
+  });
+
+  it("keeps links after a caret", () => {
+    for (const source of ["See ^[Fuente](https://a.co/x) end", "^[Arriba](#arriba)", "Text^[A longer label](#ref3) y"]) {
+      const { html } = render(source);
+      expect(html).toContain("<a href=");
+      expect(html).not.toContain("footnote");
+    }
+  });
+
+  it("leaves character classes with punctuation as text", () => {
+    for (const source of ["Use ^[aeiou.] here", "regex ^[abc.]* and ^[xyz.] end", "regex ^[ab , ;]? y"]) {
+      expect(render(source).html).not.toContain("footnote");
+    }
+  });
+
+  it("stays fast with a formula that never ends", () => {
+    const start = performance.now();
+    for (const text of ["1$\\", "x$_{", "x$_\\", "1$\\times "]) render(text + "a".repeat(40_000));
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it.each([
+    "\\\\NAS\\backup2024$\\enero y \\\\NAS\\backup2025$\\enero",
+    "Copy \\\\srv\\data1$\\in to **all** \\\\srv\\data2$\\out",
+    "Cuesta 10$\\mes o 100$\\mes.",
+    "10$\\mes con `echo 5$` fin",
+    'printf "10$\\n20$\\n"',
+    "regex ^1$\\r?\\n^2$ x",
+    "a 5$\\text to many 6$ b",
+  ])("never takes %s for a formula", (source) => {
+    expect(formulas(source)).toEqual([]);
+  });
+
+  it.each(["Shares C$\\docs and D$\\docs", "from 5$/10$ to 100$-200$", "use $_GET and $_POST", "/^foo$ or ^bar$/"])(
+    "still leaves %s as text",
+    (source) => {
+      expect(formulas(source)).toEqual([]);
+    },
+  );
 
   it.each(["Text^[See Smith, pp. 90-98].", "Text^[Active 1980-90 only].", '"Text"^[Stored in C:\\docs\\web folder].'])(
     "renders the footnote with ranges or paths in %j",

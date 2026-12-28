@@ -7,7 +7,7 @@ Desktop app that converts Markdown files to PDF. Built with Electron and TypeScr
 - Tables, task lists, footnotes (`[^1]` or `^[inline]`), highlighted code, images, and basic HTML.
 - Math formulas (`$x^2$`, `$$…$$` or a `math` code block) and Mermaid diagrams (a `mermaid` code block).
 - Links to other files work from the PDF as long as the files keep their place. Between Markdown files that are
-  converted together, they lead to the other PDF.
+  converted together, they lead to the same section of the other PDF.
 - PDFs keep links, a heading outline, and selectable text.
 - A4 or Letter, portrait or landscape.
 
@@ -45,7 +45,8 @@ npm start
 
 Markdown files are treated as untrusted. HTML is sanitized, scripts never run, and images on other
 network shares are not read. Formulas and diagrams are drawn in an isolated page without network access. Images on
-the web are downloaded, always over `https`, when you open the document, unless you turn off **Load online images**.
+the web are downloaded when you open the document, unless you turn off **Load online images**. They come over `https`,
+except those written as `http` whose server does not have it: these are never asked of servers on your own network.
 
 ## License
 
