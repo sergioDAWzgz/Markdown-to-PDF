@@ -9,16 +9,14 @@ export interface Insert {
   display: boolean;
   /** Columns of the table it is in, if it is in one. */
   columns?: number | undefined;
-  /** How many cells of its row have formulas. */
-  cellsWithFormulas?: number | undefined;
 }
 
 /** HTML for a formula, an SVG file for a diagram. */
 export type Drawing =
   | {
       content: string;
-      /** It only fits on a page at a size that is hard to read. */
-      tooWide?: boolean;
+      /** It is a formula that shrinks when it does not fit. */
+      shrinks?: boolean;
     }
   | { error: string };
 

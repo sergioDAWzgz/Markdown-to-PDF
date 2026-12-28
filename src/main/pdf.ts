@@ -1,5 +1,5 @@
 import { BrowserWindow } from "electron";
-import type { PdfOptions } from "../api";
+import type { RenderOptions } from "../api";
 import { publishDocument } from "./documents";
 
 const LOAD_TIMEOUT_MS = 30_000;
@@ -24,7 +24,7 @@ async function withTimeout<T>(work: Promise<T>, ms: number, message: string): Pr
 }
 
 /** Conversions must run one at a time: they share the session whose requests are watched. */
-export async function printToPdf(html: string, options: PdfOptions): Promise<PrintedPdf> {
+export async function printToPdf(html: string, options: RenderOptions): Promise<PrintedPdf> {
   const { url, release } = publishDocument(html, options);
   const window = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
   const failedImages = new Set<string>();

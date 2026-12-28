@@ -551,3 +551,100 @@ test("draws what follows after the drawing page crashes", async ({ app, page, di
     .toBeGreaterThan(390);
   await expect(page.getByRole("status")).toContainText("Formula not understood");
 });
+
+test("continues long formulas in parentheses on the next line, at full size", async ({ app, page, dir }) => {
+  const sum = Array.from({ length: 40 }, (_, i) => `a_{${i}}`).join(" + ");
+  const source = write(dir, "a.md", `$$\nS = \\left( ${sum} \\right) \\text{END}\n$$\n\n| a | b |\n|---|---|\n| $\\left( ${sum} \\right) \\text{FIN}$ | x |`);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.locator("li")).toContainText("Saved as a.pdf");
+  await expect(page.locator("li")).not.toContainText("warning");
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+  for (const mark of ["END", "FIN"]) {
+    expect(items.find((item) => item.str.includes(mark))!.height).toBeGreaterThan(12);
+  }
+});
+
+test("judges the size of formulas on the chosen page", async ({ app, page, dir }) => {
+  const sum = Array.from({ length: 29 }, () => "abc").join("+");
+  const source = write(dir, "a.md", `$$\n\\frac{${sum}}{2}\n$$`);
+  await answerDialogs(app, [[source]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(page.getByRole("status")).toContainText("Formula too wide");
+  await page.getByLabel("Orientation").selectOption("landscape");
+  await expect(page.getByRole("status")).toBeHidden();
+});
+
+test("links files and the PDFs converted together", async ({ app, page, dir }) => {
+  const first = write(dir, "in/first.md", "[next](second.md#x) [data](data/d%20(1).csv) [up](../up.txt) [gone](gone.md) [me](first.md#end)\n\n## End");
+  const second = write(dir, "in/second.md", "# Second");
+  write(dir, "in/data/d (1).csv", "1");
+  write(dir, "up.txt", "1");
+  const out = path.join(dir, "out");
+  write(out, "second.pdf", "keep me");
+  await answerDialogs(app, [[first, second], [out]]);
+  await app.evaluate(({ shell }) => {
+    const opened: string[] = ((globalThis as { opened?: string[] }).opened = []);
+    shell.openExternal = async (url) => void opened.push(url);
+  });
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const preview = page.frameLocator("#preview");
+  await preview.getByRole("link", { name: "next" }).click();
+  await page.waitForTimeout(300);
+  expect(await app.evaluate(() => (globalThis as { opened?: string[] }).opened)).toEqual([]);
+  await expect(preview.getByRole("link", { name: "next" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Convert 2 files to PDF" }).click();
+  await expect(page.getByText("Saved as second (1).pdf")).toBeVisible();
+  const pdf = await readPdf(path.join(out, "first.pdf"));
+  expect(pdf.outline).toEqual(["End"]);
+  const links = pdf.pages[0]!.annotations.filter((annotation) => annotation.subtype === "Link");
+  expect(links.map((link) => link.unsafeUrl ?? "internal")).toEqual([
+    "./second%20%281%29.pdf",
+    "./../in/data/d%20%281%29.csv",
+    "./../up.txt",
+    "internal",
+  ]);
+  expect(readFileSync(path.join(out, "first.pdf"), "latin1")).not.toContain(".invalid");
+});
+
+test("can turn formulas between dollar signs off, and remembers it", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", "From $a to b$ here");
+  await answerDialogs(app, [[source]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const preview = page.frameLocator("#preview");
+  await expect(preview.locator(".katex")).toHaveCount(1);
+  await page.getByLabel("Read $…$ as formulas").uncheck();
+  await expect(preview.getByText("From $a to b$ here")).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Read $…$ as formulas")).not.toBeChecked();
+});
+
+test("judges formulas by their printed size, wherever they are", async ({ app, page, dir }) => {
+  const sum = (count: number) => Array.from({ length: count }, () => "abc").join("+");
+  const wide = (count: number) => `\\dfrac{${sum(count)}}{2}`;
+  const limit = "\\frac{a\\hspace{30em}\\hspace{26.5em}b}{2}";
+  const files = {
+    heading: [`# T $${wide(16)}$\n\nBodytext`, false],
+    loose: [`# T $\\left( ${wide(10)} + ${wide(10)} + x \\right)$\n\nBodytext`, false],
+    long: [`Bodytext\n\n${"x\n\n".repeat(60)}$$\n${limit}\n$$`, false],
+    image: [`Bodytext\n\n| a | b |\n|---|---|\n| ![a](big.svg) | $${wide(18)}$ |`, true],
+  } as const;
+  write(dir, "big.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="300"/>');
+  const sources = Object.entries(files).map(([name, [content]]) => write(dir, `${name}.md`, content));
+  const out = path.join(dir, "out");
+  mkdirSync(out);
+  await answerDialogs(app, [sources, [out]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert 4 files to PDF" }).click();
+  for (const [name, [, warns]] of Object.entries(files)) {
+    await expect(page.locator("li", { hasText: `${name}.md` })).toContainText(`Saved as ${name}.pdf${warns ? " · 1 warning" : ""}`);
+    if (!warns) await expect(page.locator("li", { hasText: `${name}.md` })).not.toContainText("warning");
+    const document = await getDocument({ data: new Uint8Array(readFileSync(path.join(out, `${name}.pdf`))), verbosity: 0 }).promise;
+    const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+    expect(items.find((item) => item.str.includes("Bodytext"))!.height).toBeCloseTo(11, 0);
+  }
+});

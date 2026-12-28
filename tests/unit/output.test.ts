@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { pdfName, replaceFile, writeWithoutOverwriting } from "../../src/core/output";
+import { pdfName, planNames, replaceFile, writeWithoutOverwriting } from "../../src/core/output";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), "md2pdf-")); });
@@ -42,5 +42,13 @@ describe("replaceFile", () => {
     mkdirSync(path.join(dir, "a.pdf"));
     await expect(replaceFile(path.join(dir, "a.pdf"), Buffer.from("new"))).rejects.toThrow();
     expect(readdirSync(dir)).toEqual(["a.pdf"]);
+  });
+});
+
+describe("planNames", () => {
+  it("gives every source its own free name", () => {
+    writeFileSync(path.join(dir, "Doc.pdf"), "x");
+    const [a, b, c] = [path.join("a", "Doc.md"), path.join("b", "doc.md"), path.join("c", "new.md")];
+    expect(planNames([a, b, c], dir)).toEqual({ [a]: "Doc (1).pdf", [b]: "doc (2).pdf", [c]: "new.pdf" });
   });
 });

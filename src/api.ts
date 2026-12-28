@@ -1,14 +1,16 @@
 export interface RenderOptions {
-  /** Whether images with an https address are downloaded. */
+  /** Whether images on the web are downloaded. */
   onlineImages: boolean;
-}
-
-export interface PdfOptions extends RenderOptions {
+  /** Whether text between dollar signs is a formula. */
+  dollarFormulas: boolean;
   pageSize: "A4" | "Letter";
   landscape: boolean;
 }
 
-export type Destination = { kind: "file" | "folder"; path: string };
+export type Destination =
+  | { kind: "file"; path: string }
+  /** `names` holds the name of each PDF by the path of its source. */
+  | { kind: "folder"; path: string; names: Record<string, string> };
 
 export type Result<T> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -23,7 +25,7 @@ export interface Api {
   convert(
     source: string,
     destination: Destination,
-    options: PdfOptions,
+    options: RenderOptions,
   ): Promise<Result<{ output: string; warnings: string[] }>>;
   showInFolder(file: string): Promise<void>;
   /** Brings the app to the front. */

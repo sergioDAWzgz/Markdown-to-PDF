@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { isOnAnotherShare, localPath } from "./local-files";
 
 const MIME_TYPES: Record<string, string> = {
   ".avif": "image/avif",
@@ -16,15 +16,9 @@ const MIME_TYPES: Record<string, string> = {
 
 export type ResolveImage = (src: string) => string | undefined;
 
-function localPath(src: string, baseDir: string): string {
-  if (/^file:/i.test(src)) return fileURLToPath(src);
-  return path.resolve(baseDir, decodeURIComponent(src.split(/[?#]/, 1)[0]!));
-}
-
 /**
  * Embeds local images as data URIs, so the rendered page never needs file access.
- * Images on a network share are only read when the document lives on that same share:
- * on Windows, merely opening a UNC path sends the user's credentials to its host.
+ * Images on a network share are only read when the document lives on that same share.
  */
 export function createImageResolver(
   baseDir: string,
@@ -40,10 +34,13 @@ export function createImageResolver(
 
   const load: ResolveImage = (src) => {
     if (/^data:image\//i.test(src)) return src;
-    if (/^https:/i.test(src)) {
-      return online ? src : warn("Online images are turned off, so some images are missing.");
+    if (/^https?:/i.test(src)) {
+      if (!online) return warn("Online images are turned off, so some images are missing.");
+      if (/^https:/i.test(src)) return src;
+      // Nearly every server answers to https too, and nobody can alter or read that on the way.
+      const secure = src.replace(/^http:/i, "https:").replace(/^(https:\/\/[^/?#]*):80(?=[/?#]|$)/, "$1");
+      return URL.canParse(secure) ? secure : warn(`Image address is not valid: ${src}`);
     }
-    if (/^http:/i.test(src)) return warn(`Image skipped, only https is allowed: ${src}`);
 
     let file: string;
     try {
@@ -51,8 +48,7 @@ export function createImageResolver(
     } catch {
       return warn(`Image address is not valid: ${src}`);
     }
-    const root = path.parse(file).root;
-    if (/^[\\/]{2}/.test(root) && root.toLowerCase() !== path.parse(path.resolve(baseDir)).root.toLowerCase()) {
+    if (isOnAnotherShare(file, baseDir)) {
       return warn(`Image on another network location skipped: ${src}`);
     }
     const mime = MIME_TYPES[path.extname(file).toLowerCase()];
