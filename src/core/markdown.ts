@@ -6,6 +6,7 @@ import taskLists from "markdown-it-task-lists";
 import sanitizeHtml from "sanitize-html";
 import type { ResolveImage } from "./images";
 import { Inserts, type Insert } from "./inserts";
+import { resolveWebLink, type ResolveLink } from "./links";
 
 export interface RenderedMarkdown {
   html: string;
@@ -26,24 +27,6 @@ function canHighlight(code: string, language: string): boolean {
   return !!hljs.getLanguage(language) && code.split("\n").every((line) => line.length <= MAX_HIGHLIGHTED_LINE);
 }
 
-const markdown = new MarkdownIt({
-  html: true,
-  linkify: true,
-  highlight: (code, language) =>
-    canHighlight(code, language) ? hljs.highlight(code, { language, ignoreIllegals: true }).value : "",
-})
-  .use(taskLists)
-  .use(footnote)
-  .use(tex, {
-    mathFence: true,
-    render: (source: string, display: boolean, env: unknown) =>
-      (env as RenderEnv).inserts.add({ kind: "formula", source, display }),
-  });
-// Inline footnotes, ^[like this], are not part of GitHub's Markdown and break regular expressions.
-markdown.inline.ruler.disable("footnote_inline");
-// Otherwise file names such as README.md become links, because .md is a real top-level domain.
-markdown.linkify.set({ fuzzyLink: false });
-
 // Dollar signs that do not start a formula: variables like ${HOME}, two shell expansions like
 // $(a)/$(b), amounts followed by words, and a currency sign placed after its amount.
 const LITERAL_DOLLAR =
@@ -51,6 +34,13 @@ const LITERAL_DOLLAR =
 const DISPLAY_FORMULA = /\$\$(?!\$)((?:[^$\\]|\\[^])+)\$\$(?!\$)/y;
 const COMMANDS = /\\\p{L}+\*?(?:\{[^{}]*\})?/gu;
 const WORD = /\p{L}{3,}|(?<!\p{L})(?:or|to)(?!\p{L})/u;
+// As on GitHub, for formulas that could be confused with text.
+const CODE_FORMULA = /\$`((?:[^`\\]|\\[^])+)`\$/y;
+// What follows ^[ is a footnote when it reads like one, and a regular expression otherwise.
+const CHARACTER_CLASS = /^\^|\[:\w+:\]|a-z|A-Z|(?<!\d)0-9(?!\d)|\\[dswDSW](?!\p{L}{2})/u;
+const PROSE = /\p{L}{2,}[,.;:*_`"')]*\s+[*_`"'(]*\p{L}{2,}/u;
+const QUANTIFIER = /[+*?{$]/;
+const AFTER_TEXT = /(?:[\p{L}\p{N}.,;:!?)”’»*_`]|[\p{L}\p{N}.,;:!?)”’»*_`]["'])$/u;
 
 /** Tells $$x$$ and $$ x^2 $$ from text between two price ratings, such as "$$ (cheap) or $$ (fair)". */
 function isDisplayFormula(content: string): boolean {
@@ -59,54 +49,106 @@ function isDisplayFormula(content: string): boolean {
   return !opensWithSpace || !WORD.test(content.replace(COMMANDS, ""));
 }
 
-markdown.inline.ruler.before("math_inline_dollar", "dollar_exceptions", (state, silent) => {
-  if (state.src[state.pos] !== "$") return false;
-  let end = state.pos;
-  while (end < state.posMax && state.src[end] === "$") end++;
+function createParser(dollarFormulas: boolean) {
+  const markdown = new MarkdownIt({
+    html: true,
+    linkify: true,
+    highlight: (code, language) =>
+      canHighlight(code, language) ? hljs.highlight(code, { language, ignoreIllegals: true }).value : "",
+  })
+    .use(taskLists)
+    .use(footnote)
+    .use(tex, {
+      mathFence: true,
+      render: (source: string, display: boolean, env: unknown) =>
+        (env as RenderEnv).inserts.add({ kind: "formula", source, display }),
+    });
+  // Otherwise file names such as README.md become links, because .md is a real top-level domain.
+  markdown.linkify.set({ fuzzyLink: false });
 
-  DISPLAY_FORMULA.lastIndex = LITERAL_DOLLAR.lastIndex = state.pos;
-  const formula = DISPLAY_FORMULA.exec(state.src);
-  if (formula && state.pos + formula[0].length <= state.posMax && isDisplayFormula(formula[1]!)) {
-    if (!silent) state.push("math_display", "math", 0).content = formula[1]!;
+  markdown.inline.ruler.before("math_inline_dollar", "math_inline_code", (state, silent) => {
+    CODE_FORMULA.lastIndex = state.pos;
+    const formula = CODE_FORMULA.exec(state.src);
+    if (!formula || state.pos + formula[0].length > state.posMax) return false;
+    if (!silent) state.push("math_inline", "math", 0).content = formula[1]!;
     state.pos += formula[0].length;
     return true;
-  }
-  if (end - state.pos === 1 && !LITERAL_DOLLAR.test(state.src)) return false;
-  if (!silent) state.pending += state.src.slice(state.pos, end);
-  state.pos = end;
-  return true;
-});
+  });
 
-for (const [rule, display] of [["math_inline", false], ["math_display", true]] as const) {
-  markdown.renderer.rules[rule] = (tokens, index, _options, env) => {
-    const { content, meta } = tokens[index]!;
-    const place = meta as Pick<Insert, "columns" | "cellsWithFormulas"> | null;
-    return (env as RenderEnv).inserts.add({ kind: "formula", source: content, display, ...place });
+  markdown.inline.ruler.before("footnote_inline", "caret_exceptions", (state, silent) => {
+    if (!state.src.startsWith("^[", state.pos)) return false;
+    const end = state.md.helpers.parseLinkLabel(state, state.pos + 1);
+    if (end >= 0) {
+      const content = state.src.slice(state.pos + 2, end);
+      const words = content.match(/\p{L}{2,}/gu)?.length ?? 0;
+      const attached = AFTER_TEXT.test(state.src.slice(Math.max(0, state.pos - 2), state.pos));
+      // After several words, "?" and "*" are punctuation and emphasis.
+      const quantifier = PROSE.test(content) ? /[+{$]/ : QUANTIFIER;
+      const isNote = !CHARACTER_CLASS.test(content) && !quantifier.test(state.src[end + 1] ?? " ");
+      if (isNote && words >= (attached ? 1 : 2)) return false;
+    }
+    if (!silent) state.pending += "^";
+    state.pos++;
+    return true;
+  });
+
+  markdown.inline.ruler.before("math_inline_dollar", "dollar_exceptions", (state, silent) => {
+    if (state.src[state.pos] !== "$") return false;
+    let end = state.pos;
+    while (end < state.posMax && state.src[end] === "$") end++;
+
+    DISPLAY_FORMULA.lastIndex = LITERAL_DOLLAR.lastIndex = state.pos;
+    const formula = DISPLAY_FORMULA.exec(state.src);
+    if (formula && state.pos + formula[0].length <= state.posMax && isDisplayFormula(formula[1]!)) {
+      if (!silent) state.push("math_display", "math", 0).content = formula[1]!;
+      state.pos += formula[0].length;
+      return true;
+    }
+    if (end - state.pos === 1 && !LITERAL_DOLLAR.test(state.src)) return false;
+    if (!silent) state.pending += state.src.slice(state.pos, end);
+    state.pos = end;
+    return true;
+  });
+
+  for (const [rule, display] of [["math_inline", false], ["math_display", true]] as const) {
+    markdown.renderer.rules[rule] = (tokens, index, _options, env) => {
+      const { content, meta } = tokens[index]!;
+      const place = meta as Pick<Insert, "columns"> | null;
+      return (env as RenderEnv).inserts.add({ kind: "formula", source: content, display, ...place });
+    };
+  }
+
+  const renderImage = markdown.renderer.rules.image!;
+  markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
+    // Alternative text only keeps text tokens, so formulas go back to what the author wrote.
+    for (const child of tokens[index]!.children ?? []) {
+      if (!child.type.startsWith("math_")) continue;
+      child.content = child.type === "math_display" ? `$$${child.content}$$` : `$${child.content}$`;
+      child.type = "text";
+    }
+    return renderImage(tokens, index, options, env, renderer);
   };
+
+  const renderFence = markdown.renderer.rules.fence!;
+  markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
+    const token = tokens[index]!;
+    return token.info.trim().toLowerCase() === "mermaid"
+      ? (env as RenderEnv).inserts.add({ kind: "diagram", source: token.content, display: true })
+      : renderFence(tokens, index, options, env, renderer);
+  };
+
+  // Local and embedded images are filtered later, together with those written as HTML.
+  const { validateLink } = markdown;
+  markdown.validateLink = (url) => /^(file:|data:image\/)/i.test(url.trim()) || validateLink(url);
+
+  if (!dollarFormulas) {
+    markdown.inline.ruler.disable(["dollar_exceptions", "math_inline_dollar"]);
+    markdown.block.ruler.disable("math_block_dollar");
+  }
+  return markdown;
 }
 
-const renderImage = markdown.renderer.rules.image!;
-markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
-  // Alternative text only keeps text tokens, so formulas go back to what the author wrote.
-  for (const child of tokens[index]!.children ?? []) {
-    if (!child.type.startsWith("math_")) continue;
-    child.content = child.type === "math_display" ? `$$${child.content}$$` : `$${child.content}$`;
-    child.type = "text";
-  }
-  return renderImage(tokens, index, options, env, renderer);
-};
-
-const renderFence = markdown.renderer.rules.fence!;
-markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
-  const token = tokens[index]!;
-  return token.info.trim().toLowerCase() === "mermaid"
-    ? (env as RenderEnv).inserts.add({ kind: "diagram", source: token.content, display: true })
-    : renderFence(tokens, index, options, env, renderer);
-};
-
-// Local and embedded images are filtered later, together with those written as HTML.
-const { validateLink } = markdown;
-markdown.validateLink = (url) => /^(file:|data:image\/)/i.test(url.trim()) || validateLink(url);
+const parsers = { withDollars: createParser(true), withoutDollars: createParser(false) };
 
 function slugify(text: string): string {
   return text
@@ -163,7 +205,6 @@ const CELL_PADDING_CHARACTERS = 3;
 function prepareTables(tokens: Token[]): void {
   let room = 0;
   let columns = 0;
-  let row = { columns, cellsWithFormulas: 0 };
   tokens.forEach((token, index) => {
     if (token.type === "table_open") {
       columns = 0;
@@ -171,14 +212,11 @@ function prepareTables(tokens: Token[]): void {
         if (tokens[next]!.type === "th_open") columns++;
       }
       room = Math.floor(PAGE_CHARACTERS / columns) - CELL_PADDING_CHARACTERS;
-    } else if (token.type === "tr_open") {
-      row = { columns, cellsWithFormulas: 0 };
     } else if (token.type === "th_open" || token.type === "td_open") {
       const children = tokens[index + 1]?.children ?? [];
-      const formulas = children.filter((child) => child.type.startsWith("math_"));
-      if (formulas.length) row.cellsWithFormulas++;
-      // Shared by the whole row, so its first formulas also get the final count.
-      for (const formula of formulas) formula.meta = row;
+      for (const child of children) {
+        if (child.type.startsWith("math_")) child.meta = { columns };
+      }
       const words = children.map((child) => child.content).join("").split(/\s+/);
       if (words.every((word) => word.length <= room)) token.attrSet("class", "whole-words");
     }
@@ -187,7 +225,7 @@ function prepareTables(tokens: Token[]): void {
 
 const ALIGN = { "text-align": [/^(left|right|center)$/] };
 
-function sanitize(html: string, resolveImage: ResolveImage): string {
+function sanitize(html: string, resolveImage: ResolveImage, resolveLink: ResolveLink): string {
   return sanitizeHtml(html, {
     allowedTags: [
       ...sanitizeHtml.defaults.allowedTags,
@@ -226,11 +264,10 @@ function sanitize(html: string, resolveImage: ResolveImage): string {
     allowedSchemesByTag: { img: ["https", "data"] },
     allowProtocolRelative: false,
     transformTags: {
-      a: (tagName, { href, ...attribs }) => ({
-        tagName,
-        // Relative links would point nowhere once the PDF leaves the source folder.
-        attribs: href && /^(#|https?:|mailto:)/i.test(href) ? { ...attribs, href } : attribs,
-      }),
+      a: (tagName, { href, ...attribs }) => {
+        const resolved = href === undefined ? undefined : resolveLink(href);
+        return { tagName, attribs: resolved ? { ...attribs, href: resolved } : attribs };
+      },
       // Nobody can expand a collapsed section on paper.
       details: (tagName, attribs) => ({ tagName, attribs: { ...attribs, open: "" } }),
       img: (tagName, { src, ...attribs }) => {
@@ -245,12 +282,18 @@ function sanitize(html: string, resolveImage: ResolveImage): string {
   });
 }
 
-export function renderMarkdown(source: string, resolveImage: ResolveImage): RenderedMarkdown {
+export function renderMarkdown(
+  source: string,
+  resolveImage: ResolveImage,
+  resolveLink: ResolveLink = resolveWebLink,
+  { dollarFormulas } = { dollarFormulas: true },
+): RenderedMarkdown {
+  const markdown = parsers[dollarFormulas ? "withDollars" : "withoutDollars"];
   const inserts = new Inserts();
   const env: RenderEnv = { inserts };
   const tokens = markdown.parse(source, env);
   prepareTables(tokens);
-  const sanitized = sanitize(markdown.renderer.render(tokens, markdown.options, env), resolveImage);
+  const sanitized = sanitize(markdown.renderer.render(tokens, markdown.options, env), resolveImage, resolveLink);
   const { html, title } = identifyHeadings(sanitized, inserts);
   return { html, title, inserts };
 }

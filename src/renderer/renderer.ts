@@ -1,4 +1,4 @@
-import type { Api, PdfOptions } from "../api";
+import type { Api, RenderOptions } from "../api";
 
 declare global {
   interface Window {
@@ -30,6 +30,7 @@ const preview = element<HTMLIFrameElement>("preview");
 const pageSize = element<HTMLSelectElement>("page-size");
 const orientation = element<HTMLSelectElement>("orientation");
 const onlineImages = element<HTMLInputElement>("online-images");
+const dollarFormulas = element<HTMLInputElement>("dollar-formulas");
 
 const entries: Entry[] = [];
 let selected: Entry | undefined;
@@ -55,6 +56,15 @@ function plural(count: number, noun: string): string {
 function showWarnings(entry: Entry): void {
   const saved = entry.warnings.filter((warning) => !previewWarnings.includes(warning));
   showMessage([...previewWarnings, ...saved.map((warning) => `In the saved PDF: ${warning}`)].join("\n"));
+}
+
+function currentOptions(): RenderOptions {
+  return {
+    pageSize: pageSize.value as RenderOptions["pageSize"],
+    landscape: orientation.value === "landscape",
+    onlineImages: onlineImages.checked,
+    dollarFormulas: dollarFormulas.checked,
+  };
 }
 
 function renderList(): void {
@@ -120,7 +130,7 @@ async function select(entry: Entry | undefined): Promise<void> {
     preview.hidden = true;
     return;
   }
-  const result = await api.preview(entry.path, { onlineImages: onlineImages.checked });
+  const result = await api.preview(entry.path, currentOptions());
   // Another file or option may have been chosen meanwhile.
   if (request !== previewRequest) return;
   preview.hidden = !result.ok;
@@ -161,11 +171,7 @@ async function convertAll(): Promise<void> {
   try {
     const destination = await api.chooseDestination(entries.map((entry) => entry.path));
     if (!destination) return;
-    const options: PdfOptions = {
-      pageSize: pageSize.value as PdfOptions["pageSize"],
-      landscape: orientation.value === "landscape",
-      onlineImages: onlineImages.checked,
-    };
+    const options = currentOptions();
     for (const entry of entries) {
       Object.assign(entry, { status: "Waiting…", failed: false, output: undefined, warnings: [] });
     }
@@ -207,12 +213,15 @@ element<HTMLFormElement>("options").addEventListener("submit", (event) => {
   void convertAll();
 });
 
-const ONLINE_IMAGES_KEY = "onlineImages";
-onlineImages.checked = localStorage.getItem(ONLINE_IMAGES_KEY) !== "false";
-onlineImages.addEventListener("change", () => {
-  localStorage.setItem(ONLINE_IMAGES_KEY, String(onlineImages.checked));
-  if (selected) void select(selected);
-});
+for (const [key, checkbox] of Object.entries({ onlineImages, dollarFormulas })) {
+  checkbox.checked = localStorage.getItem(key) !== "false";
+  checkbox.addEventListener("change", () => localStorage.setItem(key, String(checkbox.checked)));
+}
+for (const option of [pageSize, orientation, onlineImages, dollarFormulas]) {
+  option.addEventListener("change", () => {
+    if (selected) void select(selected);
+  });
+}
 
 api.onActiveChange((active) => document.body.classList.toggle("inactive", !active));
 

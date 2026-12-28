@@ -42,9 +42,18 @@ describe("createImageResolver", () => {
     expect(warnings).toEqual(["Online images are turned off, so some images are missing."]);
   });
 
-  it("warns once per missing, unsupported or insecure image", () => {
+  it("asks for http images over https", () => {
     const { resolve, warnings } = createImageResolver(dir);
-    for (const src of ["gone.png", "gone.png", "notes.txt", "http://a.co/x.png", "%E0%A4%A.png"]) {
+    expect(resolve("http://a.co/x.png?a=1")).toBe("https://a.co/x.png?a=1");
+    expect(resolve("HTTP://a.co:80/x.png")).toBe("https://a.co/x.png");
+    expect(resolve("http://a.co:8080/x.png")).toBe("https://a.co:8080/x.png");
+    expect(warnings).toEqual([]);
+    expect(createImageResolver(dir, { online: false }).resolve("http://a.co/x.png")).toBeUndefined();
+  });
+
+  it("warns once per missing, unsupported or invalid image", () => {
+    const { resolve, warnings } = createImageResolver(dir);
+    for (const src of ["gone.png", "gone.png", "notes.txt", "http://", "%E0%A4%A.png"]) {
       expect(resolve(src)).toBeUndefined();
     }
     expect(warnings).toHaveLength(4);

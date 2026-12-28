@@ -1,9 +1,26 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export function pdfName(source: string): string {
   return `${path.parse(source).name}.pdf`;
+}
+
+/** Chooses the names of several PDFs before making them, so that they can link to each other. */
+export function planNames(sources: string[], dir: string): Record<string, string> {
+  const taken = new Set<string>();
+  return Object.fromEntries(
+    sources.map((source) => {
+      const { name: stem, ext } = path.parse(pdfName(source));
+      let name = stem + ext;
+      for (let copy = 1; taken.has(name.toLowerCase()) || existsSync(path.join(dir, name)); copy++) {
+        name = `${stem} (${copy})${ext}`;
+      }
+      taken.add(name.toLowerCase());
+      return [source, name];
+    }),
+  );
 }
 
 /** Writes `name` into `dir`, adding " (1)", " (2)"… when the name is taken. Returns the final path. */

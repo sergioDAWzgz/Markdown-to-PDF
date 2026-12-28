@@ -8,6 +8,7 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), "md2pdf-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+const OPTIONS = { onlineImages: true, dollarFormulas: true, pageSize: "A4", landscape: false } as const;
 const FENCE = "```";
 
 function setup(source: string, renderers: Partial<Renderers> = {}) {
@@ -16,9 +17,10 @@ function setup(source: string, renderers: Partial<Renderers> = {}) {
   const all = {
     mathCss: vi.fn(async () => ".math-css{}"),
     draw: vi.fn<Renderers["draw"]>(async (inserts) => inserts.map(() => ({ content: "<i>drawn</i>" }))),
+    findHardToRead: vi.fn(async () => [] as number[]),
     ...renderers,
   };
-  return { all, run: () => renderFile(file, { onlineImages: true }, all) };
+  return { all, run: () => renderFile(file, OPTIONS, all) };
 }
 
 describe("renderFile", () => {
@@ -50,6 +52,25 @@ describe("renderFile", () => {
   it("repeats neither formulas' warnings nor their count", async () => {
     const { run } = setup("$\\a$ $\\a$", { draw: async () => [{ error: "bad" }, { error: "bad" }] });
     expect((await run()).warnings).toEqual(["Formula not understood: \\a (bad)"]);
+  });
+
+  it("warns about the formulas that are hard to read on the chosen page", async () => {
+    const { all, run } = setup("$a$ $b$", {
+      draw: async () => [{ content: "A" }, { content: "B", shrinks: true }],
+      findHardToRead: vi.fn(async () => [1]),
+    });
+    expect((await run()).warnings).toEqual(["Formula too wide to be printed at a readable size: b"]);
+    expect(all.findHardToRead).toHaveBeenCalledWith(expect.stringContaining("B"), 640);
+  });
+
+  it("checks the size of formulas with the images in place", async () => {
+    const findHardToRead = vi.fn(async () => []);
+    const { run } = setup("Use src=\"data:x here $a$ ![x](data:image/gif;base64,AA==)", {
+      draw: async () => [{ content: "A", shrinks: true }],
+      findHardToRead,
+    });
+    const { document } = await run();
+    expect(findHardToRead).toHaveBeenCalledWith(document, 640);
   });
 
   it.each([

@@ -4,6 +4,7 @@ import type { Drawing, Insert } from "../core/inserts";
 
 const TIMEOUT_MS = { formula: 3_000, diagram: 15_000 };
 const LOAD_TIMEOUT_MS = 15_000;
+const LAYOUT_TIMEOUT_MS = 10_000;
 /** Limit for one document. What is left when it runs out is shown as text. */
 const TOTAL_MS = 60_000;
 
@@ -46,7 +47,7 @@ export async function draw(inserts: Insert[]): Promise<Drawing[]> {
   const drawings: Drawing[] = [];
   let page: BrowserWindow | undefined;
   try {
-    for (const insert of inserts) {
+    for (const [index, insert] of inserts.entries()) {
       if (Date.now() > deadline) {
         drawings.push(TOO_SLOW);
         continue;
@@ -54,7 +55,7 @@ export async function draw(inserts: Insert[]): Promise<Drawing[]> {
       page ??= await openPage();
       // The page reports its own errors, so this only rejects when the page is gone.
       const work: Promise<Drawing> = page.webContents
-        .executeJavaScript(`draw(${JSON.stringify(insert)})`)
+        .executeJavaScript(`draw(${JSON.stringify(insert)}, ${index})`)
         .catch(() => CRASHED);
       const drawing = (await withTimeout(work, TIMEOUT_MS[insert.kind])) ?? TOO_SLOW;
       drawings.push(drawing);
@@ -67,5 +68,20 @@ export async function draw(inserts: Insert[]): Promise<Drawing[]> {
     return drawings;
   } finally {
     page?.destroy();
+  }
+}
+
+/** Returns the positions of the formulas that are too small on a page of that width, in pixels. */
+export async function findHardToRead(document: string, width: number): Promise<number[]> {
+  const page = await openPage();
+  try {
+    const work: Promise<number[]> = page.webContents
+      .executeJavaScript(`findHardToRead(${JSON.stringify(document)}, ${width})`)
+      .catch(() => []);
+    const found = await withTimeout(work, LAYOUT_TIMEOUT_MS);
+    if (!found) page.webContents.forcefullyCrashRenderer();
+    return found ?? [];
+  } finally {
+    page.destroy();
   }
 }

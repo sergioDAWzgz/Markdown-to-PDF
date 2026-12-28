@@ -1,6 +1,6 @@
 import mermaid from "mermaid";
 import type { Drawing, Insert } from "../core/inserts";
-import { renderFormula } from "./formula";
+import { formulaHeight, loosenDelimiters, renderFormula } from "./formula";
 
 mermaid.initialize({
   startOnLoad: false,
@@ -13,16 +13,17 @@ mermaid.initialize({
 });
 
 const MAX_FORMULA_HTML = 500_000;
-// Pixels at the usual text size. Narrower formulas fit anywhere; an A4 page is about 640 wide.
-const WIDE_DISPLAY = 300;
-const WIDE_INLINE = 500;
-const HARD_TO_READ = 1300;
-const TEXT_SIZE = 14.67 * 1.21;
-// In em of the text: what a table can take on a portrait page, with some room for being in a list.
+// KaTeX makes formulas larger than the text around them.
+const FORMULA_SCALE = 1.21;
+// In em of the text: a portrait page has some 43. Narrower formulas fit anywhere.
+const PAGE_WIDTH = 41;
+const WIDE_DISPLAY = 20;
+const WIDE_INLINE = 34;
+// What a table can take on a portrait page, with some room for being in a list.
 const TABLE_WIDTH = 40;
 const CELL_PADDING = 1.9;
-/** A guess of what a cell without formulas takes. */
-const TEXT_CELL = 6;
+/** Formulas that shrink further than this are hard to read. */
+const READABLE = 0.6;
 let count = 0;
 
 /** Width of the widest part that cannot be split between lines, relative to the font size. */
@@ -38,35 +39,79 @@ async function measure(html: string): Promise<number> {
   await document.fonts.ready;
   const { width } = formula.getBoundingClientRect();
   box.remove();
-  return width / 100;
+  return (width / 100) * 1.02;
 }
 
-function shrinkToFit(html: string, width: number): string {
-  return `<span class="fit" style="--width:${(width * 1.02).toFixed(2)}">${html}</span>`;
+function render(source: string, display: boolean): string {
+  const html = renderFormula(source, display);
+  if (html.length > MAX_FORMULA_HTML) throw new Error("it is too large");
+  return html;
 }
 
-/** A table is as wide as its cells ask for, so a formula there needs a minimum and a preferred width. */
-function fitInCell(html: string, width: number, columns: number, cellsWithFormulas: number): Drawing {
-  const natural = width * 1.02 * 1.21;
-  const share = Math.max(TABLE_WIDTH / columns - CELL_PADDING, 1);
-  if (natural <= share) return { content: html };
-  const free = (TABLE_WIDTH - TEXT_CELL * (columns - cellsWithFormulas)) / cellsWithFormulas - CELL_PADDING;
-  const room = "<i></i>".repeat(Math.min(Math.ceil(natural), TABLE_WIDTH));
-  return {
-    content: `<span class="cell-fit" style="min-width:${share.toFixed(2)}em"><span class="room">${room}</span>${shrinkToFit(html, width)}</span>`,
-    tooWide: natural > Math.max(share, free) * 1.6,
-  };
+/** Width in em of the text that a formula can take without shrinking, wherever it is. */
+function guaranteedRoom({ display, columns }: Insert): number {
+  if (columns) return Math.max(TABLE_WIDTH / columns - CELL_PADDING, 1);
+  return display ? WIDE_DISPLAY : WIDE_INLINE;
 }
 
 /** Formulas that may not fit are wrapped so that they shrink to the space available. */
-async function drawFormula({ source, display, columns, cellsWithFormulas = 1 }: Insert): Promise<Drawing> {
-  const html = renderFormula(source, display);
-  if (html.length > MAX_FORMULA_HTML) throw new Error("it is too large");
-  const width = await measure(html);
-  if (columns) return fitInCell(html, width, columns, cellsWithFormulas);
-  const pixels = width * TEXT_SIZE;
-  if (pixels <= (display ? WIDE_DISPLAY : WIDE_INLINE)) return { content: html };
-  return { content: shrinkToFit(html, width), tooWide: pixels > HARD_TO_READ };
+async function drawFormula(insert: Insert, index: number): Promise<Drawing> {
+  const { source, display, columns } = insert;
+  let html = render(source, display);
+  let width = await measure(html);
+  const natural = width * FORMULA_SCALE;
+  const room = guaranteedRoom(insert);
+  const limit = columns ? room : PAGE_WIDTH;
+  let loosened = false;
+  if (natural > limit) {
+    try {
+      const loose = render(await loosenDelimiters(source, limit / FORMULA_SCALE, measurePart), display);
+      const looseWidth = await measure(loose);
+      loosened = looseWidth < width * 0.9;
+      if (loosened) [html, width] = [loose, looseWidth];
+    } catch {
+      // Then it can only shrink.
+    }
+    async function measurePart(part: string) {
+      const rendered = render(part, display);
+      return { width: await measure(rendered), height: formulaHeight(rendered) };
+    }
+  }
+  // What was cut to the width of the page may still be too wide for a heading.
+  if (width * FORMULA_SCALE <= (loosened && !columns ? WIDE_DISPLAY : room)) return { content: html };
+  const fit = `<span class="fit" data-formula="${index}" style="--width:${width.toFixed(2)}">${html}</span>`;
+  if (!columns) return { content: fit, shrinks: true };
+  // A table is as wide as its cells ask for, so a formula there needs a minimum and a preferred width.
+  const preferred = "<i></i>".repeat(Math.min(Math.ceil(natural), TABLE_WIDTH));
+  return {
+    content: `<span class="cell-fit" style="min-width:${room.toFixed(2)}em"><span class="room">${preferred}</span>${fit}</span>`,
+    shrinks: true,
+  };
+}
+
+/**
+ * Lays a document out as on a page of that width, in pixels, and returns the formulas that end up
+ * too small. The document is sanitized, and its frame can neither run scripts nor load anything.
+ */
+async function findHardToRead(html: string, width: number): Promise<number[]> {
+  const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-same-origin");
+  // A scroll bar would take some of the width.
+  frame.setAttribute("scrolling", "no");
+  Object.assign(frame.style, { position: "absolute", width: `${width}px`, height: "1000px", border: "0" });
+  const loaded = new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }));
+  frame.srcdoc = html;
+  document.body.append(frame);
+  await loaded;
+  const page = frame.contentDocument!;
+  // On screen, the preview adds these.
+  Object.assign(page.body.style, { maxWidth: "none", padding: "0" });
+  const small = [...page.querySelectorAll<HTMLElement>(".fit[data-formula]")].filter((fit) => {
+    const size = (element: Element) => parseFloat(frame.contentWindow!.getComputedStyle(element).fontSize);
+    return size(fit.querySelector(".katex")!) < size(page.body) * FORMULA_SCALE * READABLE;
+  });
+  frame.remove();
+  return small.map((fit) => Number(fit.dataset["formula"]));
 }
 
 /** Removes the dates of a Gantt chart that would be printed on top of the previous one. */
@@ -94,12 +139,12 @@ async function drawDiagram(source: string): Promise<Drawing> {
   return { content: new XMLSerializer().serializeToString(svg) };
 }
 
-async function draw(insert: Insert): Promise<Drawing> {
+async function draw(insert: Insert, index: number): Promise<Drawing> {
   try {
-    return await (insert.kind === "formula" ? drawFormula(insert) : drawDiagram(insert.source));
+    return await (insert.kind === "formula" ? drawFormula(insert, index) : drawDiagram(insert.source));
   } catch (error) {
     return { error: String((error as Error)?.message ?? error).split("\n")[0]! };
   }
 }
 
-Object.assign(window, { draw });
+Object.assign(window, { draw, findHardToRead });

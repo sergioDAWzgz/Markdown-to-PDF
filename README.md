@@ -4,12 +4,18 @@ Desktop app that converts Markdown files to PDF. Built with Electron and TypeScr
 
 - Preview each document before converting it.
 - Convert one file, or several at once into a folder. Existing PDFs in that folder are never overwritten.
-- Tables, task lists, footnotes, highlighted code, images, and basic HTML.
+- Tables, task lists, footnotes (`[^1]` or `^[inline]`), highlighted code, images, and basic HTML.
 - Math formulas (`$x^2$`, `$$…$$` or a `math` code block) and Mermaid diagrams (a `mermaid` code block).
+- Links to other files work from the PDF as long as the files keep their place. Between Markdown files that are
+  converted together, they lead to the other PDF.
 - PDFs keep links, a heading outline, and selectable text.
 - A4 or Letter, portrait or landscape.
 
-A formula or diagram with an error is shown as text, with a warning. The installer is not digitally signed,
+If your text has dollar signs that are taken for formulas, turn off **Read $…$ as formulas**. Formulas between
+`` $` `` and `` `$ ``, and `math` code blocks, still work.
+
+A formula or diagram with an error is shown as text, with a warning. Formulas wider than the page continue on the
+next line or shrink, with a warning when they become hard to read. The installer is not digitally signed,
 so Windows may show a warning when you run it.
 
 ## Run it
@@ -38,8 +44,8 @@ npm start
 ## Security
 
 Markdown files are treated as untrusted. HTML is sanitized, scripts never run, and images on other
-network shares are not read. Formulas and diagrams are drawn in an isolated page without network access. Images with an
-`https` address are downloaded when you open the document, unless you turn off **Load online images**.
+network shares are not read. Formulas and diagrams are drawn in an isolated page without network access. Images on
+the web are downloaded, always over `https`, when you open the document, unless you turn off **Load online images**.
 
 ## License
 

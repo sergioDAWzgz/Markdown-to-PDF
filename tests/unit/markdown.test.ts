@@ -118,8 +118,52 @@ describe("renderMarkdown", () => {
     expect(html).toContain("<strong>note</strong>");
   });
 
-  it("leaves regular expressions alone", () => {
-    expect(render("regex ^[a-z]+$ matches [^0-9]").html).toContain("regex ^[a-z]+$ matches [^0-9]");
+  it.each(["Text^[A *quick* note].", "Text ^[A *quick* note].", "Text.^[A *quick* note]", "“Text”^[A *quick* note]?", "**Text^[A *quick* note]**"])(
+    "renders the inline footnote in %j",
+    (source) => {
+      const { html } = render(source);
+      expect(html).toContain('href="#fn1"');
+      expect(html).toContain("A <em>quick</em> note");
+      expect(html).not.toContain("^[");
+    },
+  );
+
+  it.each([
+    "regex ^[a-z]+$ matches [^0-9]",
+    "use ^[A-Z a-z]* or ^[0-9 ]{2}",
+    "starts ^[abc] and x^[n] and ^[aeiou]",
+    "both foo^[a-z] and ^[A-Za-z ab cd]",
+    "grep '^[abc]' file and '^[Ee]rror' or '^[[:space:]]'",
+    "matches ^[[:alpha:][:digit:]] only or ^[^abc def]",
+  ])("leaves the regular expressions in %j alone", (source) => {
+    expect(render(source).html).toBe(`<p>${source}</p>\n`);
+  });
+
+  it.each(["Text^[See Smith, pp. 90-98].", "Text^[Active 1980-90 only].", '"Text"^[Stored in C:\\docs\\web folder].'])(
+    "renders the footnote with ranges or paths in %j",
+    (source) => expect(render(source).html).toContain('id="fn1"'),
+  );
+
+  it("finds formulas between a dollar sign and a backtick", () => {
+    expect(formulas("Costs $5, $`a_1 + b$ c`$ and $`x`$.")).toEqual([
+      ["formula", "a_1 + b$ c", false],
+      ["formula", "x", false],
+    ]);
+  });
+
+  it("can leave every dollar sign alone", () => {
+    const source = "Pay $a$ or $$b$$ or $`x`$\n\n$$\nc\n$$\n\n```math\nd\n```";
+    const { html, inserts } = renderMarkdown(source, () => undefined, () => undefined, { dollarFormulas: false });
+    expect(inserts.items.map((item) => item.source.trim())).toEqual(["x", "d"]);
+    expect(html).toContain("Pay $a$ or $$b$$ or ");
+    expect(html).toContain("<p>$$\nc\n$$</p>");
+  });
+
+  it("resolves the address of links", () => {
+    const { html } = renderMarkdown("[a](b%20c.md) [d](e.txt)", () => undefined, (href) =>
+      href === "b%20c.md" ? "https://a.co/" : undefined,
+    );
+    expect(html).toBe('<p><a href="https://a.co/">a</a> <a>d</a></p>\n');
   });
 
   const formulas = (source: string) => {

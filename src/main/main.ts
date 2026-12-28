@@ -4,9 +4,10 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import type { Api, Destination, Result } from "../api";
 import { renderFile, type Renderers } from "../core/convert";
 import { MARKDOWN_EXTENSIONS } from "../core/markdown-files";
-import { pdfName, replaceFile, writeWithoutOverwriting } from "../core/output";
+import { isFileLink, restoreLinks } from "../core/links";
+import { pdfName, planNames, replaceFile, writeWithoutOverwriting } from "../core/output";
 import { isDocumentUrl, publishDocument, registerDocumentScheme, serveDocuments } from "./documents";
-import { draw } from "./drawing";
+import { draw, findHardToRead } from "./drawing";
 import { printToPdf } from "./pdf";
 
 type Handlers = { [K in Exclude<keyof Api, "droppedPath" | "onActiveChange">]: Api[K] };
@@ -15,6 +16,7 @@ let mainWindow: BrowserWindow | undefined;
 const renderers: Renderers = {
   mathCss: () => readFile(path.join(__dirname, "katex.css"), "utf8"),
   draw,
+  findHardToRead,
 };
 const conversions = new Set<Promise<unknown>>();
 
@@ -36,7 +38,9 @@ async function attempt<T>(work: () => Promise<T>): Promise<Result<T>> {
 }
 
 async function save(source: string, destination: Destination, data: Uint8Array): Promise<string> {
-  if (destination.kind === "folder") return writeWithoutOverwriting(destination.path, pdfName(source), data);
+  if (destination.kind === "folder") {
+    return writeWithoutOverwriting(destination.path, destination.names[source] ?? pdfName(source), data);
+  }
   if (path.extname(destination.path).toLowerCase() !== ".pdf") {
     // The dialog confirmed replacing the name as typed, not the one with .pdf added.
     const { dir, base } = path.parse(destination.path);
@@ -80,12 +84,17 @@ function createHandlers(window: BrowserWindow): Handlers {
         defaultPath: folder,
         properties: ["openDirectory", "createDirectory"],
       });
-      return filePaths[0] ? { kind: "folder", path: filePaths[0] } : undefined;
+      const [chosen] = filePaths;
+      return chosen ? { kind: "folder", path: chosen, names: planNames(sources, chosen) } : undefined;
     },
     async convert(source, destination, options) {
       const conversion = attempt(async () => {
-        const { document, warnings } = await renderFile(source, options, renderers);
+        const { document, warnings, linkMarker } = await renderFile(source, options, renderers, {
+          dir: destination.kind === "folder" ? destination.path : path.dirname(destination.path),
+          pdfs: destination.kind === "folder" ? destination.names : {},
+        });
         const pdf = await printToPdf(document, options);
+        restoreLinks(pdf.data, linkMarker);
         const output = await save(source, destination, pdf.data);
         return { output, warnings: [...warnings, ...pdf.warnings] };
       });
@@ -142,7 +151,7 @@ function createWindow(): void {
   window.webContents.on("will-frame-navigate", (event) => {
     if (!event.isMainFrame && isDocumentUrl(event.url)) return;
     event.preventDefault();
-    if (/^(https?|mailto):/i.test(event.url)) void shell.openExternal(event.url);
+    if (/^(https?|mailto):/i.test(event.url) && !isFileLink(event.url)) void shell.openExternal(event.url);
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
