@@ -3,6 +3,7 @@ import type { PdfOptions } from "../api";
 import { publishDocument } from "./documents";
 
 const LOAD_TIMEOUT_MS = 30_000;
+const PRINT_TIMEOUT_MS = 120_000;
 const MARGIN_INCHES = 0.8;
 
 export interface PrintedPdf {
@@ -10,9 +11,21 @@ export interface PrintedPdf {
   warnings: string[];
 }
 
+async function withTimeout<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Conversions must run one at a time: they share the session whose requests are watched. */
 export async function printToPdf(html: string, options: PdfOptions): Promise<PrintedPdf> {
-  const { url, release } = publishDocument(html);
+  const { url, release } = publishDocument(html, options);
   const window = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
   const failedImages = new Set<string>();
   const { id } = window.webContents;
@@ -24,26 +37,24 @@ export async function printToPdf(html: string, options: PdfOptions): Promise<Pri
   webRequest.onCompleted(online, (request) => {
     if (request.webContentsId === id && request.statusCode >= 400) failedImages.add(request.url);
   });
-  let timer: NodeJS.Timeout | undefined;
   try {
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("The document took too long to load. Check its online images.")),
-        LOAD_TIMEOUT_MS,
-      );
-    });
     // Resolves once every image has loaded or failed.
-    await Promise.race([window.loadURL(url), timeout]);
-    const data = await window.webContents.printToPDF({
-      ...options,
+    await withTimeout(
+      window.loadURL(url),
+      LOAD_TIMEOUT_MS,
+      "The document took too long to load. Check its online images.",
+    );
+    const printed = window.webContents.printToPDF({
+      pageSize: options.pageSize,
+      landscape: options.landscape,
       printBackground: true,
       generateTaggedPDF: true,
       generateDocumentOutline: true,
       margins: { top: MARGIN_INCHES, bottom: MARGIN_INCHES, left: MARGIN_INCHES, right: MARGIN_INCHES },
     });
+    const data = await withTimeout(printed, PRINT_TIMEOUT_MS, "The document took too long to print.");
     return { data, warnings: [...failedImages].map((address) => `Image could not be downloaded: ${address}`) };
   } finally {
-    clearTimeout(timer);
     webRequest.onErrorOccurred(null);
     webRequest.onCompleted(null);
     window.destroy();

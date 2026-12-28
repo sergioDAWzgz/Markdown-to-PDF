@@ -1,4 +1,6 @@
-export const DOCUMENT_CSP = "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'";
+export function documentCsp(onlineImages: boolean): string {
+  return `default-src 'none'; img-src data:${onlineImages ? " https:" : ""}; font-src data:; style-src 'unsafe-inline'`;
+}
 
 const CSS = `
 :root { color-scheme: light; }
@@ -34,6 +36,21 @@ hr { height: 1px; margin: 1.5em 0; border: 0; background: #d1d9e0; }
 .contains-task-list { padding-left: 1.5em; list-style: none; }
 .task-list-item input { margin: 0 .5em 0 0; vertical-align: middle; }
 ul > .task-list-item input { margin-left: -1.4em; }
+.footnote-ref { font-size: .75em; line-height: 0; }
+.footnotes { font-size: .9em; color: #59636e; }
+.katex-display { margin: 1em 0; }
+/* Lets long formulas continue on the next line instead of being clipped. */
+.katex-display > .katex { white-space: normal; }
+/* --width is how many times wider than its font size the formula is. */
+.fit { display: block; container-type: inline-size; }
+.fit .katex { font-size: min(1.21em, calc(100cqw / var(--width))); white-space: normal; }
+td .fit, th .fit { min-width: 20em; }
+/* A formula in a table claims an even share of the page, and .room asks for its full width if there is more. */
+.cell-fit { display: block; }
+.cell-fit .fit { min-width: 0; }
+.room { display: block; height: 0; overflow: hidden; }
+.room i { display: inline-block; width: 1em; }
+.diagram { display: block; width: auto; height: auto; max-height: 100vh; margin: 0 auto 1em; }
 .hljs-comment, .hljs-quote { color: #59636e; }
 .hljs-keyword, .hljs-type, .hljs-template-tag, .hljs-doctag { color: #cf222e; }
 .hljs-string, .hljs-regexp { color: #0a3069; }
@@ -45,10 +62,10 @@ ul > .task-list-item input { margin-left: -1.4em; }
 .hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: 600; }
 `;
 
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function buildDocument(title: string, body: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+export function buildDocument(title: string, body: string, extraCss = ""): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${extraCss}${CSS}</style></head><body>${body}</body></html>`;
 }

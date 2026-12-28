@@ -8,7 +8,7 @@ const api: Api = {
     const path = webUtils.getPathForFile(file);
     return isMarkdownPath(path) ? path : "";
   },
-  preview: (source) => ipcRenderer.invoke("preview", source),
+  preview: (source, options) => ipcRenderer.invoke("preview", source, options),
   chooseDestination: (sources) => ipcRenderer.invoke("chooseDestination", sources),
   convert: (source, destination, options) => ipcRenderer.invoke("convert", source, destination, options),
   showInFolder: (file) => ipcRenderer.invoke("showInFolder", file),

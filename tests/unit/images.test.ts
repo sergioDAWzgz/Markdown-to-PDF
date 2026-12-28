@@ -34,6 +34,14 @@ describe("createImageResolver", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("can leave online images out, with a single warning", () => {
+    const { resolve, warnings } = createImageResolver(dir, { online: false });
+    expect(resolve("https://a.co/x.png")).toBeUndefined();
+    expect(resolve("https://a.co/y.png")).toBeUndefined();
+    expect(resolve("img/my pic.png")).toBe(PNG);
+    expect(warnings).toEqual(["Online images are turned off, so some images are missing."]);
+  });
+
   it("warns once per missing, unsupported or insecure image", () => {
     const { resolve, warnings } = createImageResolver(dir);
     for (const src of ["gone.png", "gone.png", "notes.txt", "http://a.co/x.png", "%E0%A4%A.png"]) {

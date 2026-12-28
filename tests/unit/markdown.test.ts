@@ -108,4 +108,86 @@ describe("renderMarkdown", () => {
     render(`\`\`\`ini\n${"a1B2c3D4".repeat(10_000)}\n\`\`\``);
     expect(performance.now() - start).toBeLessThan(3000);
   });
+
+  it("renders footnotes with links both ways", () => {
+    const { html } = render("Text[^a].\n\n[^a]: The **note**.");
+    expect(html).toContain('href="#fn1"');
+    expect(html).toContain('id="fn1"');
+    expect(html).toContain('href="#fnref1"');
+    expect(html).toContain('id="fnref1"');
+    expect(html).toContain("<strong>note</strong>");
+  });
+
+  it("leaves regular expressions alone", () => {
+    expect(render("regex ^[a-z]+$ matches [^0-9]").html).toContain("regex ^[a-z]+$ matches [^0-9]");
+  });
+
+  const formulas = (source: string) => {
+    const { inserts } = render(source);
+    return inserts.items.map(({ kind, source, display }) => [kind, source.trim(), display]);
+  };
+
+  it("finds inline, block and fenced formulas", () => {
+    expect(formulas("Area $a^2$\n\n$$\n\\frac{1}{2}\n$$\n\n```math\n\\sqrt{x}\n```")).toEqual([
+      ["formula", "a^2", false],
+      ["formula", "\\frac{1}{2}", true],
+      ["formula", "\\sqrt{x}", true],
+    ]);
+  });
+
+  it("finds display formulas inside a line", () => {
+    for (const source of ["The result $$x^2$$ is", "- item $$x^2$$", "$$x^2$$.", "$$ x^2 $$ (1)", "$$ x^2 $$ inline?"]) {
+      expect(formulas(source)).toEqual([["formula", "x^2", true]]);
+    }
+  });
+
+  it.each([
+    "It costs $5 and then $10.",
+    "from $5 to 10 US$.",
+    "Costs $20 or 25$, whichever $x is.",
+    "Path ${HOME}/bin:${PATH} here.",
+    "Deploys to ${ENV}-${REGION} daily.",
+    "The PID $$ and $$ again.",
+    "Price: $$ (cheap), $$$ (pricey)",
+    "Rated $$$ (expensive) or $$ (moderate)",
+    "I paid $$5, then $$3.",
+    "Jobs pay $$, but not $$.",
+    "In make use $$@ and $$?.",
+    "Run $(pwd)/$(date) now",
+    "Set $HOME/bin:$PATH first",
+    "Use ${VAR}_${X} here",
+  ])("does not mistake %j for formulas", (source) => {
+    const { html, inserts } = render(source);
+    expect(inserts.items).toEqual([]);
+    expect(html).toBe(`<p>${source}</p>\n`);
+  });
+
+  it("finds short formulas made only of letters", () => {
+    expect(formulas("text $$xy$$ here $$ab$$ inline? $ab$, $(x+1)^2$ and ${x}^2$")).toEqual([
+      ["formula", "xy", true],
+      ["formula", "ab", true],
+      ["formula", "ab", false],
+      ["formula", "(x+1)^2", false],
+      ["formula", "{x}^2", false],
+    ]);
+  });
+
+  it("tells how many columns share the page with a formula", () => {
+    const { inserts } = render("$a$\n\n| $b$ | x | y |\n|---|---|---|\n| 1 | $c$ | 2 |\n\n$d$");
+    expect(inserts.items.map(({ columns }) => columns)).toEqual([undefined, 3, 3, undefined]);
+  });
+
+  it("uses the source of a formula in titles, anchors and alternative text", () => {
+    const { html, title } = render("# Energy $E=mc$\n\n![Plot of $x^2$ here](a.png)");
+    expect(title).toBe("Energy E=mc");
+    expect(html).toContain('id="energy-emc"');
+    expect(html).toContain('alt="Plot of $x^2$ here"');
+  });
+
+  it("hands Mermaid blocks over and leaves the document untouched by their content", () => {
+    const { html, inserts } = render("a\n\n```mermaid\ngraph TD; A-->B\n```\n\n```js\nmermaid\n```");
+    expect(inserts.items).toEqual([{ kind: "diagram", source: "graph TD; A-->B\n", display: true }]);
+    expect(html).not.toContain("graph TD");
+    expect(inserts.fill(html, ["<i>drawing</i>"])).toContain("<i>drawing</i>");
+  });
 });

@@ -1,5 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
 import path from "node:path";
 import { _electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
@@ -129,9 +131,9 @@ test("warns about images it cannot load and still converts", async ({ app, page,
   await page.getByRole("button", { name: "Add files…" }).click();
   await expect(page.getByRole("status")).toHaveText("Image not found: gone.png");
   await page.getByRole("button", { name: "Convert to PDF" }).click();
-  await expect(page.getByText("Saved as a.pdf · 2 image warnings")).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("Image could not be downloaded: https://localhost:1/x.png");
-  await expect(page.locator("[aria-live=polite]")).toHaveText("1 file saved, 1 with image warnings.");
+  await expect(page.getByText("Saved as a.pdf · 2 warnings")).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("In the saved PDF: Image could not be downloaded: https://localhost:1/x.png");
+  await expect(page.locator("[aria-live=polite]")).toHaveText("1 file saved, 1 with warnings.");
   const { text } = await readPdf(target);
   expect(text).toContain("Lost chart");
   expect(text).toContain("Body");
@@ -306,4 +308,246 @@ test("names the Markdown file, not the PDF, when the source cannot be read", asy
   await answerDialogs(app, [[folder]]);
   await page.getByRole("button", { name: "Add files…" }).click();
   await expect(page.getByRole("status")).toHaveText("The Markdown file cannot be read. Check that no other program is locking it.");
+});
+
+test("draws formulas, diagrams and footnotes in the preview and the PDF", async ({ app, page, dir }) => {
+  const source = write(
+    dir,
+    "a.md",
+    "Before[^n]\n\n$$\nE = mc^2\n$$\n\n```mermaid\nflowchart LR\n  A[Inicio<br>rápido] --> B{Fin & más}\n```\n\n" +
+      "```mermaid\nsequenceDiagram\n  Ana->>Luis: Hola\n```\n\n```mermaid\nnot a diagram\n```\n\n[^n]: Nota final.",
+  );
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const preview = page.frameLocator("#preview");
+  const diagrams = preview.getByRole("img", { name: "Diagram" });
+  await expect(diagrams).toHaveCount(2);
+  for (const diagram of await diagrams.all()) {
+    expect(await diagram.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(100);
+  }
+  await expect(preview.getByText("not a diagram")).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("Diagram not understood");
+  // The formula fonts are embedded and really in use.
+  await expect
+    .poll(() =>
+      preview.locator(".katex").first().evaluate(() =>
+        [...document.fonts].some((font) => /KaTeX_Math/.test(font.family) && font.status === "loaded"),
+      ),
+    )
+    .toBe(true);
+
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.getByText("Saved as a.pdf · 1 warning")).toBeVisible();
+  const { text, pages } = await readPdf(target);
+  expect(text).toContain("Nota final.");
+  expect(text).toMatch(/E\s*=\s*m\s*c\s*2/u);
+  expect(pages[0]!.annotations.filter((annotation) => annotation.dest).length).toBeGreaterThanOrEqual(2);
+  // Only the main window is left once every hidden one has done its job.
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+});
+
+test("fits a very tall diagram on one page", async ({ app, page, dir }) => {
+  const steps = Array.from({ length: 40 }, (_, i) => `  s${i} --> s${i + 1}`).join("\n");
+  const source = write(dir, "a.md", `\`\`\`mermaid\nflowchart TD\n${steps}\n\`\`\``);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByLabel("Orientation").selectOption("landscape");
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.getByText("Saved as a.pdf")).toBeVisible();
+  expect((await readPdf(target)).pages).toHaveLength(1);
+});
+
+test("leaves online images out when asked, and remembers it", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", "![x](https://localhost:1/x.png)");
+  await answerDialogs(app, [[source]], path.join(dir, "a.pdf"));
+  await page.getByLabel("Load online images").uncheck();
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const off = "Online images are turned off, so some images are missing.";
+  await expect(page.getByRole("status")).toHaveText(off);
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.getByText("Saved as a.pdf · 1 warning")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText(off);
+  await page.reload();
+  await expect(page.getByLabel("Load online images")).not.toBeChecked();
+  await answerDialogs(app, [[source]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(page.getByRole("status")).toHaveText(off);
+  // Turning them on refreshes the preview.
+  await page.getByLabel("Load online images").check();
+  await expect(page.getByRole("status")).toBeHidden();
+});
+
+test("shrinks formulas wider than the page instead of cutting them", async ({ app, page, dir }) => {
+  const sum = Array.from({ length: 40 }, (_, i) => `a_{${i}}`).join(" + ");
+  const formulas = [
+    `\\left( ${sum} \\right) FIRST`,
+    `\\frac{${sum}}{2} SECOND`,
+    `\\begin{aligned} a &= ${sum} && \\text{THIRD} \\end{aligned}`,
+  ];
+  const source = write(
+    dir,
+    "a.md",
+    `Bodytext\n\n${formulas.map((formula) => `$$\n${formula}\n$$`).join("\n\n")}\n\n- Item\n  - $\\left( ${sum} \\right) FOURTH$\n\n| a |\n|---|\n| $\\left( ${sum} \\right) FIFTH$ |`,
+  );
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(page.getByRole("status")).toContainText("Formula too wide to be printed at a readable size");
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.getByText("Saved as a.pdf")).toBeVisible();
+
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  let text = "";
+  for (let number = 1; number <= document.numPages; number++) {
+    const content = await (await document.getPage(number)).getTextContent();
+    for (const item of content.items as { str: string; height: number; width: number; transform: number[] }[]) {
+      text += item.str;
+      expect(item.transform[4]! + item.width).toBeLessThan(596 - 50);
+      if (item.str.includes("Bodytext")) expect(item.height).toBeCloseTo(11, 0);
+    }
+  }
+  for (const mark of ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH"]) expect(text.replace(/\s/g, "")).toContain(mark);
+});
+
+test("a formula that never ends does not block the app or the formulas after it", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", `$\\def\\a{${"x".repeat(1000)}}${"\\a".repeat(900)}$ and $y^2$\n\n## End`);
+  await answerDialogs(app, [[source]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const start = Date.now();
+  for (let i = 0; i < 10; i++) {
+    await app.evaluate(() => 1);
+    await page.waitForTimeout(100);
+  }
+  expect(Date.now() - start).toBeLessThan(2500);
+  const preview = page.frameLocator("#preview");
+  await expect(preview.getByRole("heading", { name: "End" })).toBeVisible({ timeout: 20_000 });
+  await expect(preview.locator(".katex")).toHaveCount(1);
+  await expect(page.getByRole("status")).toContainText("it took too long to draw");
+});
+
+test("makes no request at all with online images turned off", async ({ app, page, dir }) => {
+  let connections = 0;
+  const server = createServer((socket) => {
+    connections++;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = `https://127.0.0.1:${(server.address() as AddressInfo).port}/x.png`;
+    const source = write(
+      dir,
+      "a.md",
+      `![x](${address})\n\n<div>\n<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="\n\n$" srcset="${address}" \\bad$\n\n<b class="z">\n`,
+    );
+    await answerDialogs(app, [[source], [source]], path.join(dir, "a.pdf"));
+    await page.getByLabel("Load online images").uncheck();
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect(page.getByRole("status")).toContainText("Online images are turned off");
+    await page.getByRole("button", { name: "Convert to PDF" }).click();
+    await expect(page.getByText("Saved as a.pdf")).toBeVisible();
+    expect(connections).toBe(0);
+    // The same document does connect when they are on, so the check above means something.
+    await page.getByLabel("Load online images").check();
+    await expect.poll(() => connections).toBeGreaterThan(0);
+  } finally {
+    server.close();
+  }
+});
+
+test("opening the app twice brings the first window back", async ({ app, page }) => {
+  await expect(page.getByRole("button", { name: "Add files…" })).toBeVisible();
+  const { executable, profile } = await app.evaluate(({ app, BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.minimize();
+    return { executable: process.execPath, profile: app.getPath("userData") };
+  });
+  const code = await new Promise((resolve) =>
+    spawn(executable, [".", `--user-data-dir=${profile}`], { stdio: "ignore" }).once("exit", resolve),
+  );
+  expect(code).toBe(0);
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isMinimized())).toBe(false);
+});
+
+test("prints Gantt charts with readable text", async ({ app, page, dir }) => {
+  const source = write(
+    dir,
+    "a.md",
+    "```mermaid\ngantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section Uno\n  Tarea :a1, 2026-01-01, 30d\n  Otra :after a1, 20d\n```",
+  );
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.getByText("Saved as a.pdf")).toBeVisible();
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  const { items } = await (await document.getPage(1)).getTextContent();
+  const labels = items as { str: string; height: number; width: number; transform: number[] }[];
+  expect(labels.find((item) => item.str.includes("Tarea"))!.height).toBeGreaterThan(7);
+  const dates = labels
+    .filter((item) => /^\d{4}-\d\d-\d\d$/.test(item.str))
+    .map((item) => ({ left: item.transform[4]!, right: item.transform[4]! + item.width }))
+    .sort((a, b) => a.left - b.left);
+  expect(dates.length).toBeGreaterThan(2);
+  dates.slice(1).forEach((date, index) => expect(date.left).toBeGreaterThan(dates[index]!.right));
+});
+
+test("keeps a saved PDF's warnings when the online images option changes", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", "![x](https://localhost:1/x.png)");
+  await answerDialogs(app, [[source]], path.join(dir, "a.pdf"));
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.getByText("Saved as a.pdf · 1 warning")).toBeVisible();
+  await page.getByLabel("Load online images").uncheck();
+  await expect(page.getByRole("status")).toHaveText(
+    /Online images are turned off.*\s*In the saved PDF: Image could not be downloaded: https:\/\/localhost:1\/x\.png/,
+  );
+});
+
+for (const [columns, terms] of [[3, 18], [4, 11], [8, 5]] as const) {
+  test(`fits ${columns} long formulas in one table row`, async ({ app, page, dir }) => {
+    const sum = Array.from({ length: terms }, (_, i) => `a_{${i % 9}}`).join("+");
+    const cells = Array.from({ length: columns }, (_, i) => `$\\frac{${sum}}{2}+Z_{${i}}$`);
+    const source = write(dir, "a.md", `Bodytext\n\n|${" h |".repeat(columns)}\n|${"---|".repeat(columns)}\n| ${cells.join(" | ")} |`);
+    const target = path.join(dir, "a.pdf");
+    await answerDialogs(app, [[source]], target);
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect(page.getByRole("status")).toContainText("Formula too wide to be printed at a readable size");
+    await page.getByRole("button", { name: "Convert to PDF" }).click();
+    await expect(page.getByText("Saved as a.pdf")).toBeVisible();
+    const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+    const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+    expect(items.find((item) => item.str.includes("Bodytext"))!.height).toBeCloseTo(11, 0);
+    expect(items.map((item) => item.str).join("").match(/Z/g)).toHaveLength(columns);
+  });
+}
+
+test("gives a long formula the room that its row leaves", async ({ app, page, dir }) => {
+  const sum = Array.from({ length: 14 }, (_, i) => `a_{${i % 9}}`).join("+");
+  const source = write(dir, "a.md", `| a | b | c |\n|---|---|---|\n| Name | $\\frac{${sum}}{2}+Z$ | short text |`);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.locator("li")).toContainText("Saved as a.pdf");
+  await expect(page.locator("li")).not.toContainText("warning");
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+  expect(items.find((item) => item.str.includes("Z"))!.height).toBeGreaterThan(12);
+});
+
+test("draws what follows after the drawing page crashes", async ({ app, page, dir }) => {
+  // Each formula waits for the previous one, so a crash early on leaves many still to be drawn.
+  const source = write(dir, "a.md", Array.from({ length: 400 }, (_, i) => `$x_{${i}}$`).join("\n\n"));
+  await answerDialogs(app, [[source]]);
+  await app.evaluate(({ app }) => {
+    app.once("browser-window-created", (_event, window) => {
+      window.webContents.once("did-finish-load", () => setTimeout(() => window.webContents.forcefullyCrashRenderer(), 50));
+    });
+  });
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect
+    .poll(() => page.frameLocator("#preview").locator(".katex").count(), { timeout: 20_000 })
+    .toBeGreaterThan(390);
+  await expect(page.getByRole("status")).toContainText("Formula not understood");
 });
