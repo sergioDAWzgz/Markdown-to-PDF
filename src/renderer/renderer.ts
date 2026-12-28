@@ -29,10 +29,13 @@ const empty = element("empty");
 const preview = element<HTMLIFrameElement>("preview");
 const pageSize = element<HTMLSelectElement>("page-size");
 const orientation = element<HTMLSelectElement>("orientation");
+const onlineImages = element<HTMLInputElement>("online-images");
 
 const entries: Entry[] = [];
 let selected: Entry | undefined;
 let converting = false;
+let previewRequest = 0;
+let previewWarnings: string[] = [];
 
 function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -48,8 +51,10 @@ function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function showWarnings(...warnings: string[]): void {
-  showMessage([...new Set(warnings)].join("\n"));
+/** Shows the warnings of the preview, and those of the saved PDF that the preview does not have. */
+function showWarnings(entry: Entry): void {
+  const saved = entry.warnings.filter((warning) => !previewWarnings.includes(warning));
+  showMessage([...previewWarnings, ...saved.map((warning) => `In the saved PDF: ${warning}`)].join("\n"));
 }
 
 function renderList(): void {
@@ -106,6 +111,8 @@ function renderList(): void {
 }
 
 async function select(entry: Entry | undefined): Promise<void> {
+  const request = ++previewRequest;
+  previewWarnings = [];
   selected = entry;
   renderList();
   showMessage("");
@@ -113,12 +120,14 @@ async function select(entry: Entry | undefined): Promise<void> {
     preview.hidden = true;
     return;
   }
-  const result = await api.preview(entry.path);
-  if (selected !== entry) return;
+  const result = await api.preview(entry.path, { onlineImages: onlineImages.checked });
+  // Another file or option may have been chosen meanwhile.
+  if (request !== previewRequest) return;
   preview.hidden = !result.ok;
   if (result.ok) {
     preview.src = result.url;
-    showWarnings(...result.warnings, ...entry.warnings);
+    previewWarnings = result.warnings;
+    showWarnings(entry);
   } else {
     showMessage(result.error, true);
   }
@@ -155,6 +164,7 @@ async function convertAll(): Promise<void> {
     const options: PdfOptions = {
       pageSize: pageSize.value as PdfOptions["pageSize"],
       landscape: orientation.value === "landscape",
+      onlineImages: onlineImages.checked,
     };
     for (const entry of entries) {
       Object.assign(entry, { status: "Waiting…", failed: false, output: undefined, warnings: [] });
@@ -169,8 +179,8 @@ async function convertAll(): Promise<void> {
         entry.output = result.output;
         entry.warnings = result.warnings;
         const notes = result.warnings.length;
-        entry.status = `Saved as ${fileName(result.output)}${notes ? ` · ${plural(notes, "image warning")}` : ""}`;
-        if (notes && entry === selected) showWarnings(...result.warnings);
+        entry.status = `Saved as ${fileName(result.output)}${notes ? ` · ${plural(notes, "warning")}` : ""}`;
+        if (notes && entry === selected) showWarnings(entry);
       } else {
         entry.status = result.error;
       }
@@ -181,7 +191,7 @@ async function convertAll(): Promise<void> {
     announcer.textContent =
       `${plural(entries.length - failed, "file")} saved` +
       (failed ? `, ${failed} failed` : "") +
-      (warned ? `, ${warned} with image warnings` : "") +
+      (warned ? `, ${warned} with warnings` : "") +
       ".";
   } finally {
     converting = false;
@@ -195,6 +205,13 @@ addButton.addEventListener("click", async () => add(await api.openFiles()));
 element<HTMLFormElement>("options").addEventListener("submit", (event) => {
   event.preventDefault();
   void convertAll();
+});
+
+const ONLINE_IMAGES_KEY = "onlineImages";
+onlineImages.checked = localStorage.getItem(ONLINE_IMAGES_KEY) !== "false";
+onlineImages.addEventListener("change", () => {
+  localStorage.setItem(ONLINE_IMAGES_KEY, String(onlineImages.checked));
+  if (selected) void select(selected);
 });
 
 api.onActiveChange((active) => document.body.classList.toggle("inactive", !active));

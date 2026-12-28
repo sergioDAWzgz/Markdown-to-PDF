@@ -26,17 +26,23 @@ function localPath(src: string, baseDir: string): string {
  * Images on a network share are only read when the document lives on that same share:
  * on Windows, merely opening a UNC path sends the user's credentials to its host.
  */
-export function createImageResolver(baseDir: string): { resolve: ResolveImage; warnings: string[] } {
+export function createImageResolver(
+  baseDir: string,
+  { online } = { online: true },
+): { resolve: ResolveImage; warnings: string[] } {
   const warnings: string[] = [];
   const resolved = new Map<string, string | undefined>();
 
   const warn = (message: string): undefined => {
-    warnings.push(message);
+    if (!warnings.includes(message)) warnings.push(message);
     return undefined;
   };
 
   const load: ResolveImage = (src) => {
-    if (/^(https:|data:image\/)/i.test(src)) return src;
+    if (/^data:image\//i.test(src)) return src;
+    if (/^https:/i.test(src)) {
+      return online ? src : warn("Online images are turned off, so some images are missing.");
+    }
     if (/^http:/i.test(src)) return warn(`Image skipped, only https is allowed: ${src}`);
 
     let file: string;

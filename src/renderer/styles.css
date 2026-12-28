@@ -32,6 +32,7 @@ button:disabled { opacity: .55; }
 .file .status.error { color: var(--error); }
 #options { display: grid; gap: 10px; }
 #options label { display: flex; align-items: center; justify-content: space-between; }
+#options .check { justify-content: flex-start; gap: 8px; }
 #options select { width: 130px; padding: 6px 8px; }
 main { display: flex; flex-direction: column; min-width: 0; }
 #message { max-height: 30vh; margin: 0; padding: 10px 16px; overflow-y: auto; border-bottom: 1px solid var(--line); background: var(--panel); white-space: pre-line; }

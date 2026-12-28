@@ -1,13 +1,22 @@
+import { tex } from "@mdit/plugin-tex";
 import hljs from "highlight.js/lib/common";
-import MarkdownIt, { type Token } from "markdown-it";
+import MarkdownIt, { type Env, type Token } from "markdown-it";
+import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import sanitizeHtml from "sanitize-html";
 import type { ResolveImage } from "./images";
+import { Inserts, type Insert } from "./inserts";
 
 export interface RenderedMarkdown {
   html: string;
   /** Text of the first heading, if there is one. */
   title: string | undefined;
+  /** Formulas and diagrams that still have to be drawn and put in the HTML. */
+  inserts: Inserts;
+}
+
+interface RenderEnv extends Env {
+  inserts: Inserts;
 }
 
 // Some highlight.js grammars take time that grows with the square of the line length.
@@ -22,9 +31,78 @@ const markdown = new MarkdownIt({
   linkify: true,
   highlight: (code, language) =>
     canHighlight(code, language) ? hljs.highlight(code, { language, ignoreIllegals: true }).value : "",
-}).use(taskLists);
+})
+  .use(taskLists)
+  .use(footnote)
+  .use(tex, {
+    mathFence: true,
+    render: (source: string, display: boolean, env: unknown) =>
+      (env as RenderEnv).inserts.add({ kind: "formula", source, display }),
+  });
+// Inline footnotes, ^[like this], are not part of GitHub's Markdown and break regular expressions.
+markdown.inline.ruler.disable("footnote_inline");
 // Otherwise file names such as README.md become links, because .md is a real top-level domain.
 markdown.linkify.set({ fuzzyLink: false });
+
+// Dollar signs that do not start a formula: variables like ${HOME}, two shell expansions like
+// $(a)/$(b), amounts followed by words, and a currency sign placed after its amount.
+const LITERAL_DOLLAR =
+  /\$(?:\{[A-Za-z_][\w.:-]*\}(?![\^_$])|[({](?:[^$\\]|\\[^])*\$[({]|\d[\d.,]*\s+\p{L}{2,}|[\s,.;:!?)])/uy;
+const DISPLAY_FORMULA = /\$\$(?!\$)((?:[^$\\]|\\[^])+)\$\$(?!\$)/y;
+const COMMANDS = /\\\p{L}+\*?(?:\{[^{}]*\})?/gu;
+const WORD = /\p{L}{3,}|(?<!\p{L})(?:or|to)(?!\p{L})/u;
+
+/** Tells $$x$$ and $$ x^2 $$ from text between two price ratings, such as "$$ (cheap) or $$ (fair)". */
+function isDisplayFormula(content: string): boolean {
+  const opensWithSpace = /^\s/.test(content);
+  if (!content.trim() || opensWithSpace !== /\s$/.test(content)) return false;
+  return !opensWithSpace || !WORD.test(content.replace(COMMANDS, ""));
+}
+
+markdown.inline.ruler.before("math_inline_dollar", "dollar_exceptions", (state, silent) => {
+  if (state.src[state.pos] !== "$") return false;
+  let end = state.pos;
+  while (end < state.posMax && state.src[end] === "$") end++;
+
+  DISPLAY_FORMULA.lastIndex = LITERAL_DOLLAR.lastIndex = state.pos;
+  const formula = DISPLAY_FORMULA.exec(state.src);
+  if (formula && state.pos + formula[0].length <= state.posMax && isDisplayFormula(formula[1]!)) {
+    if (!silent) state.push("math_display", "math", 0).content = formula[1]!;
+    state.pos += formula[0].length;
+    return true;
+  }
+  if (end - state.pos === 1 && !LITERAL_DOLLAR.test(state.src)) return false;
+  if (!silent) state.pending += state.src.slice(state.pos, end);
+  state.pos = end;
+  return true;
+});
+
+for (const [rule, display] of [["math_inline", false], ["math_display", true]] as const) {
+  markdown.renderer.rules[rule] = (tokens, index, _options, env) => {
+    const { content, meta } = tokens[index]!;
+    const place = meta as Pick<Insert, "columns" | "cellsWithFormulas"> | null;
+    return (env as RenderEnv).inserts.add({ kind: "formula", source: content, display, ...place });
+  };
+}
+
+const renderImage = markdown.renderer.rules.image!;
+markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  // Alternative text only keeps text tokens, so formulas go back to what the author wrote.
+  for (const child of tokens[index]!.children ?? []) {
+    if (!child.type.startsWith("math_")) continue;
+    child.content = child.type === "math_display" ? `$$${child.content}$$` : `$${child.content}$`;
+    child.type = "text";
+  }
+  return renderImage(tokens, index, options, env, renderer);
+};
+
+const renderFence = markdown.renderer.rules.fence!;
+markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
+  const token = tokens[index]!;
+  return token.info.trim().toLowerCase() === "mermaid"
+    ? (env as RenderEnv).inserts.add({ kind: "diagram", source: token.content, display: true })
+    : renderFence(tokens, index, options, env, renderer);
+};
 
 // Local and embedded images are filtered later, together with those written as HTML.
 const { validateLink } = markdown;
@@ -39,7 +117,7 @@ function slugify(text: string): string {
 }
 
 /** Gives every heading, from Markdown or raw HTML, a unique id. Expects sanitized, well-formed HTML. */
-function identifyHeadings(html: string): RenderedMarkdown {
+function identifyHeadings(html: string, inserts: Inserts): Pick<RenderedMarkdown, "html" | "title"> {
   const used = new Set([...html.matchAll(/ id="([^"]*)"/g)].map((match) => match[1]));
   const copies = new Map<string, number>();
   let title: string | undefined;
@@ -47,7 +125,7 @@ function identifyHeadings(html: string): RenderedMarkdown {
   const identified = html.replace(
     /<(h[1-6])((?: [^>]*)?)>([\s\S]*?)<\/\1>/g,
     (heading, tag: string, attributes: string, content: string) => {
-      const text = plainText(content);
+      const text = inserts.toSources(plainText(content));
       title ??= text || undefined;
       if (/ id="/.test(attributes)) return heading;
       const base = slugify(text) || "section";
@@ -79,19 +157,29 @@ const CELL_PADDING_CHARACTERS = 3;
 
 /**
  * Chromium clips tables wider than the page, so cells may split words anywhere by default.
- * This marks the cells whose words all fit in an even share of the page, to keep those whole.
+ * This marks the cells whose words all fit in an even share of the page, to keep those whole,
+ * and tells the formulas in a table how many columns they share the page with.
  */
-function markCellsWithRoom(tokens: Token[]): void {
+function prepareTables(tokens: Token[]): void {
   let room = 0;
+  let columns = 0;
+  let row = { columns, cellsWithFormulas: 0 };
   tokens.forEach((token, index) => {
     if (token.type === "table_open") {
-      let columns = 0;
+      columns = 0;
       for (let next = index; tokens[next]!.type !== "thead_close"; next++) {
         if (tokens[next]!.type === "th_open") columns++;
       }
       room = Math.floor(PAGE_CHARACTERS / columns) - CELL_PADDING_CHARACTERS;
+    } else if (token.type === "tr_open") {
+      row = { columns, cellsWithFormulas: 0 };
     } else if (token.type === "th_open" || token.type === "td_open") {
-      const words = (tokens[index + 1]?.children ?? []).map((child) => child.content).join("").split(/\s+/);
+      const children = tokens[index + 1]?.children ?? [];
+      const formulas = children.filter((child) => child.type.startsWith("math_"));
+      if (formulas.length) row.cellsWithFormulas++;
+      // Shared by the whole row, so its first formulas also get the final count.
+      for (const formula of formulas) formula.meta = row;
+      const words = children.map((child) => child.content).join("").split(/\s+/);
       if (words.every((word) => word.length <= room)) token.attrSet("class", "whole-words");
     }
   });
@@ -107,21 +195,27 @@ function sanitize(html: string, resolveImage: ResolveImage): string {
     ],
     allowedAttributes: {
       "*": ["id", "align", "title", "lang", "dir"],
-      a: ["href", "name"],
+      a: ["class", "href", "name"],
       code: ["class"],
       details: ["open"],
       img: ["src", "alt", "width", "height"],
       input: ["type", "checked", "disabled"],
       li: ["class", "value"],
-      ol: ["start", "type"],
+      ol: ["class", "start", "type"],
+      section: ["class"],
+      sup: ["class"],
       span: ["class"],
       td: ["class", "style", "colspan", "rowspan"],
       th: ["class", "style", "colspan", "rowspan", "scope"],
       ul: ["class"],
     },
     allowedClasses: {
+      a: ["footnote-backref"],
       code: ["language-*"],
-      li: ["task-list-item"],
+      li: ["task-list-item", "footnote-item"],
+      ol: ["footnotes-list"],
+      section: ["footnotes"],
+      sup: ["footnote-ref"],
       span: ["hljs-*", "function_", "class_", "inherited__"],
       td: ["whole-words"],
       th: ["whole-words"],
@@ -152,8 +246,11 @@ function sanitize(html: string, resolveImage: ResolveImage): string {
 }
 
 export function renderMarkdown(source: string, resolveImage: ResolveImage): RenderedMarkdown {
-  const env = {};
+  const inserts = new Inserts();
+  const env: RenderEnv = { inserts };
   const tokens = markdown.parse(source, env);
-  markCellsWithRoom(tokens);
-  return identifyHeadings(sanitize(markdown.renderer.render(tokens, markdown.options, env), resolveImage));
+  prepareTables(tokens);
+  const sanitized = sanitize(markdown.renderer.render(tokens, markdown.options, env), resolveImage);
+  const { html, title } = identifyHeadings(sanitized, inserts);
+  return { html, title, inserts };
 }

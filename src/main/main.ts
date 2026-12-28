@@ -1,15 +1,21 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import type { Api, Destination, Result } from "../api";
-import { renderFile } from "../core/convert";
+import { renderFile, type Renderers } from "../core/convert";
 import { MARKDOWN_EXTENSIONS } from "../core/markdown-files";
 import { pdfName, replaceFile, writeWithoutOverwriting } from "../core/output";
 import { isDocumentUrl, publishDocument, registerDocumentScheme, serveDocuments } from "./documents";
+import { draw } from "./drawing";
 import { printToPdf } from "./pdf";
 
 type Handlers = { [K in Exclude<keyof Api, "droppedPath" | "onActiveChange">]: Api[K] };
 
 let mainWindow: BrowserWindow | undefined;
+const renderers: Renderers = {
+  mathCss: () => readFile(path.join(__dirname, "katex.css"), "utf8"),
+  draw,
+};
 const conversions = new Set<Promise<unknown>>();
 
 function describeError(error: unknown): string {
@@ -50,11 +56,11 @@ function createHandlers(window: BrowserWindow): Handlers {
       });
       return filePaths;
     },
-    preview: (source) =>
+    preview: (source, options) =>
       attempt(async () => {
-        const { document, warnings } = await renderFile(source);
+        const { document, warnings } = await renderFile(source, options, renderers);
         releasePreview();
-        const { url, release } = publishDocument(document);
+        const { url, release } = publishDocument(document, options);
         releasePreview = release;
         return { url, warnings };
       }),
@@ -78,7 +84,7 @@ function createHandlers(window: BrowserWindow): Handlers {
     },
     async convert(source, destination, options) {
       const conversion = attempt(async () => {
-        const { document, warnings } = await renderFile(source);
+        const { document, warnings } = await renderFile(source, options, renderers);
         const pdf = await printToPdf(document, options);
         const output = await save(source, destination, pdf.data);
         return { output, warnings: [...warnings, ...pdf.warnings] };
@@ -147,15 +153,27 @@ function createWindow(): void {
   void window.loadFile(path.join(__dirname, "index.html"));
 }
 
-registerDocumentScheme();
-void app.whenReady().then(() => {
+function start(): void {
   if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   serveDocuments();
   createWindow();
   app.on("activate", () => {
     if (!mainWindow) createWindow();
   });
-});
+}
+
+// Two copies of the app would share a profile, and the second could not read its settings.
+if (app.requestSingleInstanceLock()) {
+  registerDocumentScheme();
+  app.on("second-instance", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+  void app.whenReady().then(start);
+} else {
+  app.quit();
+}
 app.on("window-all-closed", async () => {
   // The last PDF may still be on its way to disk.
   await Promise.all(conversions);

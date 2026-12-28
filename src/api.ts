@@ -1,4 +1,9 @@
-export interface PdfOptions {
+export interface RenderOptions {
+  /** Whether images with an https address are downloaded. */
+  onlineImages: boolean;
+}
+
+export interface PdfOptions extends RenderOptions {
   pageSize: "A4" | "Letter";
   landscape: boolean;
 }
@@ -12,7 +17,7 @@ export interface Api {
   openFiles(): Promise<string[]>;
   /** Disk path of a dropped file, or an empty string when it is not a Markdown file. */
   droppedPath(file: File): string;
-  preview(source: string): Promise<Result<{ url: string; warnings: string[] }>>;
+  preview(source: string, options: RenderOptions): Promise<Result<{ url: string; warnings: string[] }>>;
   /** Asks for a file (one source) or a folder (several). Undefined when the user cancels. */
   chooseDestination(sources: string[]): Promise<Destination | undefined>;
   convert(
