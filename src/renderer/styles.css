@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f7f9, #1b1d21);
+  --panel: light-dark(#fff, #25282d);
+  --text: light-dark(#1f2328, #e6e8eb);
+  --muted: light-dark(#59636e, #a3abb5);
+  --line: light-dark(#d5dae0, #3a3f46);
+  --accent: light-dark(#0b5cad, #8ec5ff);
+  --on-accent: light-dark(#fff, #10243a);
+  --error: light-dark(#b3261e, #ffb4ab);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  display: grid; grid-template-columns: 280px 1fr; height: 100vh; margin: 0;
+  color: var(--text); background: var(--bg); font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+}
+aside { display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 16px; background: var(--panel); border-right: 1px solid var(--line); }
+button, select { padding: 8px 12px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+button:enabled { cursor: pointer; }
+button:enabled:hover { border-color: var(--accent); }
+button:disabled { opacity: .55; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+#files { flex: 1; min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+#files li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; border-radius: 6px; }
+#files li.selected { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#files button { min-width: 0; padding: 8px; background: none; border-color: transparent; }
+.file { text-align: left; }
+.file span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .status { color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.file .status.error { color: var(--error); }
+#options { display: grid; gap: 10px; }
+#options label { display: flex; align-items: center; justify-content: space-between; }
+#options select { width: 130px; padding: 6px 8px; }
+main { display: flex; flex-direction: column; min-width: 0; }
+#message { max-height: 30vh; margin: 0; padding: 10px 16px; overflow-y: auto; border-bottom: 1px solid var(--line); background: var(--panel); white-space: pre-line; }
+#message.error { color: var(--error); }
+#announcer { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+#empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }
+iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+body.dragging main { outline: 2px dashed var(--accent); outline-offset: -10px; }
+/* The preview would swallow files dropped on it. A drag always starts with the app in the background. */
+body.dragging iframe, body.inactive iframe { pointer-events: none; }

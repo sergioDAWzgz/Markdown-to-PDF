@@ -1,0 +1,61 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createImageResolver } from "../../src/core/images";
+
+let dir: string;
+beforeAll(() => {
+  dir = mkdtempSync(path.join(tmpdir(), "md2pdf-"));
+  mkdirSync(path.join(dir, "img"));
+  writeFileSync(path.join(dir, "img", "my pic.png"), "png");
+  writeFileSync(path.join(dir, "notes.txt"), "secret");
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const PNG = `data:image/png;base64,${Buffer.from("png").toString("base64")}`;
+
+describe("createImageResolver", () => {
+  it("embeds local images from relative, absolute and file URLs", () => {
+    const { resolve, warnings } = createImageResolver(dir);
+    const absolute = path.join(dir, "img", "my pic.png");
+    expect(resolve("img/my%20pic.png")).toBe(PNG);
+    expect(resolve("./img/my pic.png?raw=true#x")).toBe(PNG);
+    expect(resolve(encodeURIComponent(absolute))).toBe(PNG);
+    expect(resolve(pathToFileURL(absolute).href)).toBe(PNG);
+    expect(warnings).toEqual([]);
+  });
+
+  it("keeps https and data images", () => {
+    const { resolve, warnings } = createImageResolver(dir);
+    expect(resolve("https://a.co/x.png")).toBe("https://a.co/x.png");
+    expect(resolve(PNG)).toBe(PNG);
+    expect(warnings).toEqual([]);
+  });
+
+  it("warns once per missing, unsupported or insecure image", () => {
+    const { resolve, warnings } = createImageResolver(dir);
+    for (const src of ["gone.png", "gone.png", "notes.txt", "http://a.co/x.png", "%E0%A4%A.png"]) {
+      expect(resolve(src)).toBeUndefined();
+    }
+    expect(warnings).toHaveLength(4);
+    expect(warnings[0]).toBe("Image not found: gone.png");
+  });
+
+  it("stays fast with an address made of thousands of question marks", () => {
+    const start = performance.now();
+    createImageResolver(dir).resolve(`${"?".repeat(100_000)}\nx`);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  // UNC paths only exist on Windows.
+  it.runIf(process.platform === "win32")("never touches network shares other than the document's own", () => {
+    const { resolve, warnings } = createImageResolver(dir);
+    for (const src of ["//evil.test/s/x.png", "%5C%5Cevil.test%5Cs%5Cx.png", "file://evil.test/s/x.png"]) {
+      expect(resolve(src)).toBeUndefined();
+    }
+    expect(warnings).toHaveLength(3);
+    for (const warning of warnings) expect(warning).toMatch(/^Image on another network location skipped/);
+  });
+});
