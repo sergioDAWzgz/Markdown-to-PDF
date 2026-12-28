@@ -15,6 +15,8 @@ export interface Renderers {
   draw(inserts: Insert[]): Promise<Drawing[]>;
   /** Returns the positions of the formulas that are too small on a page of that width, in pixels. */
   findHardToRead(document: string, width: number): Promise<number[]>;
+  /** Downloads an image of a server that may not have https. Returns a data URI, if it can. */
+  download(address: string): Promise<string | undefined>;
 }
 
 export interface RenderedFile {
@@ -22,10 +24,42 @@ export interface RenderedFile {
   warnings: string[];
   /** What the address of links to files starts with. See `restoreLinks`. */
   linkMarker: string;
+  /** Address of each document converted together with this one that it links to a section of. */
+  linked: Map<string, string>;
 }
 
 /** Width of the page without its margins, in pixels. */
 const PAGE_WIDTHS = { A4: { portrait: 640, landscape: 969 }, Letter: { portrait: 662, landscape: 902 } };
+
+const MAX_DOWNLOADED = 100_000_000;
+const DOWNLOAD_MS = 15_000;
+
+/** Downloads what fits within the limits. Chromium asks for the rest over https, like for any other image. */
+async function embed(
+  addresses: string[],
+  use: (address: string, data: string) => void,
+  download: Renderers["download"],
+): Promise<void> {
+  const deadline = Date.now() + DOWNLOAD_MS;
+  const pending = [...addresses];
+  let size = 0;
+  const work = async (): Promise<void> => {
+    while (pending.length && size < MAX_DOWNLOADED && Date.now() < deadline) {
+      const address = pending.shift()!;
+      const data = await download(address);
+      if (!data) continue;
+      size += data.length;
+      use(address, data);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, work));
+}
+
+/** Chromium only names the places in a PDF that something links to, and other PDFs need those names. */
+function linkHeadings(html: string): string {
+  const ids = [...html.matchAll(/<h[1-6][^>]* id="([^"]*)"/g)].map((heading) => heading[1]);
+  return ids.map((id) => `<a hidden href="#${id}"></a>`).join("");
+}
 
 /** Reads a Markdown file and returns a self-contained HTML document. */
 export async function renderFile(
@@ -41,12 +75,15 @@ export async function renderFile(
   });
   const images = createImageResolver(path.dirname(file), { online: options.onlineImages });
   const links = createLinkResolver(file, output);
-  const { html, title, inserts } = renderMarkdown(
-    stripFrontMatter(decodeSource(bytes)),
-    images.resolve,
-    links.resolve,
-    options,
-  );
+  const source = stripFrontMatter(decodeSource(bytes));
+  const render = () => renderMarkdown(source, images.resolve, links.resolve, options);
+  let rendered = render();
+  const insecure = images.insecure();
+  if (insecure.length) {
+    await embed(insecure, images.use, renderers.download);
+    rendered = render();
+  }
+  const { html, title, inserts } = rendered;
 
   const warnings = new Set([...images.warnings, ...links.warnings]);
   const drawings = inserts.items.length ? await renderers.draw(inserts.items) : [];
@@ -65,12 +102,16 @@ export async function renderFile(
   });
 
   const mathCss = inserts.items.some(({ kind }) => kind === "formula") ? await renderers.mathCss() : "";
-  const document = buildDocument(title ?? path.parse(file).name, inserts.fill(html, contents), mathCss);
+  const anchors = output && Object.keys(output.pdfs).length ? linkHeadings(html) : "";
+  const document = buildDocument(title ?? path.parse(file).name, inserts.fill(html, contents) + anchors, mathCss);
   if (drawings.some((drawing) => "shrinks" in drawing && drawing.shrinks)) {
-    const width = PAGE_WIDTHS[options.pageSize][options.landscape ? "landscape" : "portrait"];
-    for (const index of await renderers.findHardToRead(document, width)) {
-      warnings.add(`Formula too wide to be printed at a readable size: ${inserts.items[index]!.source.trim()}`);
+    const widths = PAGE_WIDTHS[options.pageSize];
+    const hard = await renderers.findHardToRead(document, options.landscape ? widths.landscape : widths.portrait);
+    const always = hard.length && !options.landscape ? await renderers.findHardToRead(document, widths.landscape) : hard;
+    for (const index of hard) {
+      const where = always.includes(index) ? "" : " in portrait";
+      warnings.add(`Formula too wide to be printed at a readable size${where}: ${inserts.items[index]!.source.trim()}`);
     }
   }
-  return { document, warnings: [...warnings], linkMarker: links.marker };
+  return { document, warnings: [...warnings], linkMarker: links.marker, linked: links.linked };
 }

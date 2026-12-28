@@ -34,12 +34,23 @@ const LITERAL_DOLLAR =
 const DISPLAY_FORMULA = /\$\$(?!\$)((?:[^$\\]|\\[^])+)\$\$(?!\$)/y;
 const COMMANDS = /\\\p{L}+\*?(?:\{[^{}]*\})?/gu;
 const WORD = /\p{L}{3,}|(?<!\p{L})(?:or|to)(?!\p{L})/u;
+// Formulas attached to what comes before, which are nearly always scripts: H$_2$O, 10$^2$ and 3$\times 10^5$.
+const SCRIPT = String.raw`[\^_](?:\{[^{}$]{0,80}\}|\d{1,20}|[+-]|\\[a-zA-Z]{1,20})`;
+const UNIT =
+  "times|cdot|pm|mp|div|leq?|geq?|approx|sim|mu|Omega|degree|circ|alpha|beta|gamma|sigma|lambda|pi|text|mathrm|mathsf|frac|sqrt";
+const ATTACHED_FORMULA = new RegExp(
+  String.raw`(?<=[\p{L}\p{N})\]])\$((?:${SCRIPT}){1,2})\$|(?<=[\d)])\$(\\(?:${UNIT})(?![a-zA-Z])[^$\n"*\x60]{0,80})(?<!\s)\$(?![\p{L}\p{N}])`,
+  "uy",
+);
 // As on GitHub, for formulas that could be confused with text.
 const CODE_FORMULA = /\$`((?:[^`\\]|\\[^])+)`\$/y;
 // What follows ^[ is a footnote when it reads like one, and a regular expression otherwise.
 const CHARACTER_CLASS = /^\^|\[:\w+:\]|a-z|A-Z|(?<!\d)0-9(?!\d)|\\[dswDSW](?!\p{L}{2})/u;
 const PROSE = /\p{L}{2,}[,.;:*_`"')]*\s+[*_`"'(]*\p{L}{2,}/u;
 const QUANTIFIER = /[+*?{$]/;
+// Notes too short to read like prose: "Ibid.", "Idem", "p. 5" and "See p. 12".
+const SHORT_NOTE = /^(?:(?:\p{Lu}\p{L}+|ibid|idem|cf|op|id|sic|passim)\.|\p{Lu}\p{Ll}{3,}|\p{L}{1,4}\. ?\d+(?:[-–]\d+)?\.?|\p{L}{2,}\s[\p{L}\p{N}]\S*\s[\p{L}\p{N}].*)$/su;
+const LINK_ADDRESS = /\((?:<[^<>\n]*>|[^\s()<]+)(?:\s+["'(][^\n]*)?\)/y;
 const AFTER_TEXT = /(?:[\p{L}\p{N}.,;:!?)”’»*_`]|[\p{L}\p{N}.,;:!?)”’»*_`]["'])$/u;
 
 /** Tells $$x$$ and $$ x^2 $$ from text between two price ratings, such as "$$ (cheap) or $$ (fair)". */
@@ -83,9 +94,12 @@ function createParser(dollarFormulas: boolean) {
       const words = content.match(/\p{L}{2,}/gu)?.length ?? 0;
       const attached = AFTER_TEXT.test(state.src.slice(Math.max(0, state.pos - 2), state.pos));
       // After several words, "?" and "*" are punctuation and emphasis.
-      const quantifier = PROSE.test(content) ? /[+{$]/ : QUANTIFIER;
-      const isNote = !CHARACTER_CLASS.test(content) && !quantifier.test(state.src[end + 1] ?? " ");
-      if (isNote && words >= (attached ? 1 : 2)) return false;
+      const [before = " ", after = " "] = [state.src[state.pos - 1], state.src[end + 1]];
+      const isShort = SHORT_NOTE.test(content.replace(/^[*_]+|[*_]+$/g, "")) && !/["'/]/.test(before) && !/[\p{L}\p{N}[]/u.test(after);
+      const quantifier = isShort || PROSE.test(content) ? /[+{$]/ : QUANTIFIER;
+      LINK_ADDRESS.lastIndex = end + 1;
+      const isNote = !CHARACTER_CLASS.test(content) && !quantifier.test(after) && !LINK_ADDRESS.test(state.src);
+      if (isNote && (isShort || words >= (attached ? 1 : 2))) return false;
     }
     if (!silent) state.pending += "^";
     state.pos++;
@@ -94,6 +108,14 @@ function createParser(dollarFormulas: boolean) {
 
   markdown.inline.ruler.before("math_inline_dollar", "dollar_exceptions", (state, silent) => {
     if (state.src[state.pos] !== "$") return false;
+    ATTACHED_FORMULA.lastIndex = state.pos;
+    const attached = ATTACHED_FORMULA.exec(state.src);
+    const hasWords = WORD.test((attached?.[2] ?? "").replace(COMMANDS, ""));
+    if (attached && !hasWords && state.pos + attached[0].length <= state.posMax) {
+      if (!silent) state.push("math_inline", "math", 0).content = (attached[1] ?? attached[2])!;
+      state.pos += attached[0].length;
+      return true;
+    }
     let end = state.pos;
     while (end < state.posMax && state.src[end] === "$") end++;
 

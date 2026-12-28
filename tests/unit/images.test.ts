@@ -51,12 +51,21 @@ describe("createImageResolver", () => {
     expect(createImageResolver(dir, { online: false }).resolve("http://a.co/x.png")).toBeUndefined();
   });
 
+  it("tells the images that were asked for over http, and takes what was downloaded", () => {
+    const images = createImageResolver(dir);
+    images.resolve("https://a.co/x.png");
+    images.resolve("http://a.co/y.png");
+    expect(images.insecure()).toEqual(["http://a.co/y.png"]);
+    images.use("http://a.co/y.png", PNG);
+    expect(images.resolve("http://a.co/y.png")).toBe(PNG);
+  });
+
   it("warns once per missing, unsupported or invalid image", () => {
     const { resolve, warnings } = createImageResolver(dir);
-    for (const src of ["gone.png", "gone.png", "notes.txt", "http://", "%E0%A4%A.png"]) {
+    for (const src of ["gone.png", "gone.png", "notes.txt", "http://", "%E0%A4%A.png", "http://a.co:80:80/x.png"]) {
       expect(resolve(src)).toBeUndefined();
     }
-    expect(warnings).toHaveLength(4);
+    expect(warnings).toHaveLength(5);
     expect(warnings[0]).toBe("Image not found: gone.png");
   });
 

@@ -65,7 +65,31 @@ describe("createLinkResolver", () => {
 
   it("links to the PDFs made together with it", () => {
     const pdfs = { [path.join(dir, "docs", "other.md")]: "other (1).pdf" };
-    expect(link("other.md#part", { dir, pdfs })).toBe("./other%20%281%29.pdf");
+    expect(link("other.md", { dir, pdfs })).toBe("./other%20%281%29.pdf");
+    expect(link("other.md#part", { dir, pdfs })).toBe("./other%20%281%29.pdf#nameddest=part");
+    // Chromium names the places of a PDF by their encoded address.
+    for (const href of ["other.md#año-1", "other.md#a%C3%B1o-1"]) {
+      expect(link(href, { dir, pdfs })).toBe("./other%20%281%29.pdf#nameddest=a%25C3%25B1o-1");
+    }
+    expect(link("other.md#100%", { dir, pdfs })).toBe("./other%20%281%29.pdf");
+  });
+
+  it("names sections as Chromium does", () => {
+    const pdfs = { [path.join(dir, "docs", "other.md")]: "other.pdf" };
+    expect(link("other.md#sec:a+b/c", { dir, pdfs })).toBe("./other.pdf#nameddest=sec%3Aa%2Bb%2Fc");
+  });
+
+  it("adds the page of a section when it is known", () => {
+    const made = path.join(dir, "docs", "other.md");
+    const { resolve, marker, linked } = createLinkResolver(source, { dir, pdfs: { [made]: "other.pdf" } });
+    resolve("other.md");
+    expect(linked.size).toBe(0);
+    const pdf = Buffer.from(`/URI (${resolve("other.md#año")}) /URI (${resolve("other.md#gone")})`);
+    expect([...linked]).toEqual([[made, "./other.pdf"]]);
+    restoreLinks(pdf, marker, new Map([["./other.pdf", new Map([["a%C3%B1o", 12]])]]));
+    expect(pdf.toString().replace(/ +/g, " ")).toBe(
+      "/URI (./other.pdf#page=12&nameddest=a%25C3%25B1o) /URI (./other.pdf#nameddest=gone) ".trimEnd() + " ",
+    );
   });
 
   it("turns links to the document itself into internal ones", () => {
@@ -88,10 +112,14 @@ describe("createLinkResolver", () => {
     expect(performance.now() - start).toBeLessThan(200);
   });
 
-  it.runIf(process.platform === "win32")("says when a PDF on another drive cannot link to files", () => {
+  it.runIf(process.platform === "win32")("links by the whole path from a PDF on another drive", () => {
     const { resolve, warnings } = createLinkResolver(source, { dir: "Q:\\out", pdfs: {} });
-    expect(resolve("other.md")).toBeUndefined();
-    expect(warnings).toEqual(["Links to files were left out, because the PDF is saved on another drive."]);
+    expect(resolve("other.md")).toBeDefined();
+    expect(warnings).toEqual([
+      "Links to files only work on this computer and show the names of its folders, because the PDF is saved on another drive.",
+    ]);
+    const address = pathToFileURL(path.join(dir, "docs", "año (1).txt")).href.replace("(", "%28").replace(")", "%29");
+    expect(link("año (1).txt#x", { dir: "Q:\\out", pdfs: {} })).toBe(`${address}#x`);
   });
 
   it("does not confuse a document's own text with its marks", () => {

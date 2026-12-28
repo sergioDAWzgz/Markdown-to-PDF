@@ -1,5 +1,6 @@
 import mermaid from "mermaid";
 import type { Drawing, Insert } from "../core/inserts";
+import { breakFractions } from "./fractions";
 import { formulaHeight, loosenDelimiters, renderFormula } from "./formula";
 
 mermaid.initialize({
@@ -65,8 +66,16 @@ async function drawFormula(insert: Insert, index: number): Promise<Drawing> {
   let loosened = false;
   if (natural > limit) {
     try {
-      const loose = render(await loosenDelimiters(source, limit / FORMULA_SCALE, measurePart), display);
-      const looseWidth = await measure(loose);
+      const most = limit / FORMULA_SCALE;
+      let loose = render(await loosenDelimiters(source, most, measurePart), display);
+      let looseWidth = await measure(loose);
+      if (looseWidth > most) {
+        // Taller fractions can keep the parentheses around them from being split, so this may be worse.
+        const broken = await breakFractions(source, display, most * 0.95, async (part) => (await measurePart(part)).width);
+        const second = render(await loosenDelimiters(broken, most, measurePart), display);
+        const secondWidth = await measure(second);
+        if (secondWidth < looseWidth) [loose, looseWidth] = [second, secondWidth];
+      }
       loosened = looseWidth < width * 0.9;
       if (loosened) [html, width] = [loose, looseWidth];
     } catch {

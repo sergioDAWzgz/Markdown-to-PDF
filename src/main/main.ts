@@ -1,12 +1,14 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
-import type { Api, Destination, Result } from "../api";
+import type { Api, Destination, RenderOptions, Result } from "../api";
 import { renderFile, type Renderers } from "../core/convert";
 import { MARKDOWN_EXTENSIONS } from "../core/markdown-files";
-import { isFileLink, restoreLinks } from "../core/links";
+import { isFileLink, restoreLinks, type Output } from "../core/links";
+import { pagesOfPlaces } from "../core/places";
 import { pdfName, planNames, replaceFile, writeWithoutOverwriting } from "../core/output";
 import { isDocumentUrl, publishDocument, registerDocumentScheme, serveDocuments } from "./documents";
+import { createDownloader } from "./download";
 import { draw, findHardToRead } from "./drawing";
 import { printToPdf } from "./pdf";
 
@@ -17,6 +19,7 @@ const renderers: Renderers = {
   mathCss: () => readFile(path.join(__dirname, "katex.css"), "utf8"),
   draw,
   findHardToRead,
+  download: createDownloader(),
 };
 const conversions = new Set<Promise<unknown>>();
 
@@ -50,6 +53,35 @@ async function save(source: string, destination: Destination, data: Uint8Array):
   return destination.path;
 }
 
+const MAX_REMEMBERED_PLACES = 500;
+const remembered = new Map<string, Map<string, number>>();
+
+async function placesKey(source: string, options: RenderOptions): Promise<string> {
+  const { mtimeMs, size } = await stat(source);
+  return JSON.stringify([source, mtimeMs, size, options]);
+}
+
+function rememberPlaces(key: string, pdf: Buffer): Map<string, number> {
+  const places = pagesOfPlaces(pdf);
+  if (remembered.size >= MAX_REMEMBERED_PLACES) remembered.delete(remembered.keys().next().value!);
+  remembered.set(key, places);
+  return places;
+}
+
+/** The page of each section of a document, which is only known once it is printed. */
+async function findPlaces(source: string, options: RenderOptions, output: Output): Promise<Map<string, number>> {
+  try {
+    const key = await placesKey(source, options);
+    const known = remembered.get(key);
+    if (known) return known;
+    const { document } = await renderFile(source, options, renderers, output);
+    return rememberPlaces(key, (await printToPdf(document, options)).data);
+  } catch {
+    // The link still opens the PDF. Its own conversion tells what is wrong.
+    return new Map();
+  }
+}
+
 function createHandlers(window: BrowserWindow): Handlers {
   let releasePreview = (): void => {};
   return {
@@ -69,6 +101,8 @@ function createHandlers(window: BrowserWindow): Handlers {
         return { url, warnings };
       }),
     async chooseDestination(sources) {
+      // The images of a document may have changed since the last batch.
+      remembered.clear();
       const [first] = sources;
       if (first === undefined) return undefined;
       const folder = path.dirname(first);
@@ -89,12 +123,17 @@ function createHandlers(window: BrowserWindow): Handlers {
     },
     async convert(source, destination, options) {
       const conversion = attempt(async () => {
-        const { document, warnings, linkMarker } = await renderFile(source, options, renderers, {
-          dir: destination.kind === "folder" ? destination.path : path.dirname(destination.path),
-          pdfs: destination.kind === "folder" ? destination.names : {},
-        });
+        const target: Output =
+          destination.kind === "folder"
+            ? { dir: destination.path, pdfs: destination.names }
+            : { dir: path.dirname(destination.path), pdfs: {} };
+        const key = await placesKey(source, options);
+        const { document, warnings, linkMarker, linked } = await renderFile(source, options, renderers, target);
         const pdf = await printToPdf(document, options);
-        restoreLinks(pdf.data, linkMarker);
+        if (Object.keys(target.pdfs).length > 1) rememberPlaces(key, pdf.data);
+        const places = new Map<string, Map<string, number>>();
+        for (const [other, address] of linked) places.set(address, await findPlaces(other, options, target));
+        restoreLinks(pdf.data, linkMarker, places);
         const output = await save(source, destination, pdf.data);
         return { output, warnings: [...warnings, ...pdf.warnings] };
       });

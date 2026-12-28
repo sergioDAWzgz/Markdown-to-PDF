@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderFile, type Renderers } from "../../src/core/convert";
+import type { Output } from "../../src/core/links";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), "md2pdf-")); });
@@ -18,9 +19,10 @@ function setup(source: string, renderers: Partial<Renderers> = {}) {
     mathCss: vi.fn(async () => ".math-css{}"),
     draw: vi.fn<Renderers["draw"]>(async (inserts) => inserts.map(() => ({ content: "<i>drawn</i>" }))),
     findHardToRead: vi.fn(async () => [] as number[]),
+    download: vi.fn<Renderers["download"]>(async () => undefined),
     ...renderers,
   };
-  return { all, run: () => renderFile(file, OPTIONS, all) };
+  return { all, run: (output?: Output) => renderFile(file, OPTIONS, all, output) };
 }
 
 describe("renderFile", () => {
@@ -61,6 +63,47 @@ describe("renderFile", () => {
     });
     expect((await run()).warnings).toEqual(["Formula too wide to be printed at a readable size: b"]);
     expect(all.findHardToRead).toHaveBeenCalledWith(expect.stringContaining("B"), 640);
+  });
+
+  it("says when a formula is only too wide in portrait", async () => {
+    const { run } = setup("$a$ $b$", {
+      draw: async () => [{ content: "A", shrinks: true }, { content: "B", shrinks: true }],
+      findHardToRead: async (_document, width) => (width === 640 ? [0, 1] : [1]),
+    });
+    expect((await run()).warnings).toEqual([
+      "Formula too wide to be printed at a readable size in portrait: a",
+      "Formula too wide to be printed at a readable size: b",
+    ]);
+  });
+
+  it("downloads the images of servers without https", async () => {
+    const source = '`src="https://a.co/x.png"` ![x](http://a.co/x.png) ![y](http://a.co/y.png) ![z](https://a.co/z.png)';
+    const { all, run } = setup(source, {
+      download: vi.fn(async (address) => (address.endsWith("x.png") ? "data:image/png;base64,eA==" : undefined)),
+    });
+    const { document } = await run();
+    expect(document).toContain('<code>src="https://a.co/x.png"</code>');
+    expect(document).toContain('src="data:image/png;base64,eA=="');
+    expect(document).toContain('src="https://a.co/y.png"');
+    expect(all.download).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops embedding downloaded images when they add up to too much", async () => {
+    const image = `data:image/png;base64,${"A".repeat(20_000_000)}`;
+    const source = Array.from({ length: 20 }, (_, i) => `![x](http://a.co/${i}.png)`).join("\n");
+    const download = vi.fn(async () => image);
+    const { run } = setup(source, { download });
+    const { document } = await run();
+    expect(document.length).toBeLessThan(300_000_000);
+    expect(document).toContain('src="https://a.co/19.png"');
+    expect(download.mock.calls.length).toBeLessThan(15);
+  });
+
+  it("names the headings that other PDFs can link to", async () => {
+    const anchor = '<a hidden href="#uno"></a>';
+    const { run } = setup("# Uno");
+    expect((await run()).document).not.toContain(anchor);
+    expect((await run({ dir, pdfs: { x: "x.pdf" } })).document).toContain(anchor);
   });
 
   it("checks the size of formulas with the images in place", async () => {
