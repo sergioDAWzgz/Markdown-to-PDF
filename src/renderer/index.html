@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; frame-src mdpdf: http: https: mailto:" />
+    <title>Markdown to PDF</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <aside>
+      <button id="add" type="button">Add files…</button>
+      <ul id="files" aria-label="Files"></ul>
+      <form id="options">
+        <label>Page size
+          <select id="page-size"><option>A4</option><option>Letter</option></select>
+        </label>
+        <label>Orientation
+          <select id="orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select>
+        </label>
+        <button id="convert" class="primary" type="submit" disabled>Convert to PDF</button>
+      </form>
+    </aside>
+    <main>
+      <p id="message" role="status" hidden></p>
+      <p id="announcer" aria-live="polite"></p>
+      <p id="empty">Drop Markdown files here, or choose <strong>Add files…</strong></p>
+      <iframe id="preview" title="Preview" sandbox="" hidden></iframe>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+appId: io.github.sergiodawzgz.markdown-to-pdf
+directories:
+  output: release
+files:
+  - dist/**
+  - package.json
+extraFiles:
+  - LICENSE
+  - from: dist/THIRD_PARTY_NOTICES.txt
+    to: THIRD_PARTY_NOTICES.txt
+win:
+  target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
