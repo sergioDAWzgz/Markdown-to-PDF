@@ -29,6 +29,8 @@ const empty = element("empty");
 const preview = element<HTMLIFrameElement>("preview");
 const pageSize = element<HTMLSelectElement>("page-size");
 const orientation = element<HTMLSelectElement>("orientation");
+const margins = element<HTMLSelectElement>("margins");
+const style = element<HTMLSelectElement>("style");
 const onlineImages = element<HTMLInputElement>("online-images");
 const dollarFormulas = element<HTMLInputElement>("dollar-formulas");
 const pageNumbers = element<HTMLInputElement>("page-numbers");
@@ -64,6 +66,8 @@ function currentOptions(): RenderOptions {
   return {
     pageSize: pageSize.value as RenderOptions["pageSize"],
     landscape: orientation.value === "landscape",
+    margins: margins.value as RenderOptions["margins"],
+    style: style.value as RenderOptions["style"],
     onlineImages: onlineImages.checked,
     dollarFormulas: dollarFormulas.checked,
     pageNumbers: pageNumbers.checked,
@@ -222,8 +226,13 @@ for (const [key, checkbox] of Object.entries({ onlineImages, dollarFormulas, pag
   if (saved !== null) checkbox.checked = saved === "true";
   checkbox.addEventListener("change", () => localStorage.setItem(key, String(checkbox.checked)));
 }
+for (const [key, select] of Object.entries({ margins, style })) {
+  const saved = localStorage.getItem(key);
+  if ([...select.options].some((option) => option.value === saved)) select.value = saved!;
+  select.addEventListener("change", () => localStorage.setItem(key, select.value));
+}
 // The preview has no pages, so their numbers do not change it.
-for (const option of [pageSize, orientation, onlineImages, dollarFormulas, contents]) {
+for (const option of [pageSize, orientation, margins, style, onlineImages, dollarFormulas, contents]) {
   option.addEventListener("change", () => {
     if (selected) void select(selected);
   });

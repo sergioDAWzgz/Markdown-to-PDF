@@ -9,7 +9,8 @@ Desktop app that converts Markdown files to PDF. Built with Electron and TypeScr
 - Links to other files work from the PDF as long as the files keep their place. Between Markdown files that are
   converted together, they lead to the same section of the other PDF.
 - PDFs keep links, a heading outline, and selectable text.
-- A4 or Letter, portrait or landscape.
+- A4 or Letter, portrait or landscape, with narrow, normal or wide margins.
+- Three styles: Standard, Classic (serif text and ruled tables) and Compact (small text, to save paper).
 - Optional page numbers, and a table of contents with the page of each section.
 
 If your text has dollar signs that are taken for formulas, turn off **Read $…$ as formulas**. Formulas between

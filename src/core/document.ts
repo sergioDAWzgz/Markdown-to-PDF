@@ -1,3 +1,6 @@
+import type { RenderOptions } from "../api";
+import { TEXT_POINTS, USUAL_ROOM } from "./page";
+
 export function documentCsp(onlineImages: boolean): string {
   return `default-src 'none'; img-src data:${onlineImages ? " https:" : ""}; font-src data:; style-src 'unsafe-inline'`;
 }
@@ -7,7 +10,7 @@ const CSS = `
 * { box-sizing: border-box; }
 body {
   margin: 0; color: #1f2328; background: #fff;
-  font: 11pt/1.6 "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, "Segoe UI Emoji", sans-serif;
+  font: ${TEXT_POINTS.standard}pt/1.6 "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, "Segoe UI Emoji", sans-serif;
   overflow-wrap: break-word;
 }
 @media screen { body { max-width: 48rem; margin: 0 auto; padding: 2.5rem; } }
@@ -44,7 +47,7 @@ ul > .task-list-item input { margin-left: -1.4em; }
 /* --width is how many times wider than its font size the formula is. */
 .fit { display: block; container-type: inline-size; }
 .fit .katex { font-size: min(1.21em, calc(100cqw / var(--width))); white-space: normal; }
-td .fit, th .fit { min-width: 20em; }
+td .fit, th .fit { min-width: var(--cell-formula, 20em); }
 /* A formula in a table claims an even share of the page, and .room asks for its full width if there is more. */
 .cell-fit { display: block; }
 .cell-fit .fit { min-width: 0; }
@@ -77,9 +80,50 @@ td .fit, th .fit { min-width: 20em; }
 .hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: 600; }
 `;
 
+/** What each style changes. These rules come last, so they win over the ones above. */
+const STYLES: Record<RenderOptions["style"], string> = {
+  standard: "",
+  classic: `
+body { font: ${TEXT_POINTS.classic}pt/1.55 Cambria, Georgia, "Times New Roman", "Segoe UI Emoji", serif; color: #1a1a1a; }
+h1, h2 { padding-bottom: 0; border-bottom: 0; }
+h1:not([align], [align] *) { text-align: center; }
+h3 { font-style: italic; }
+a[href] { color: #1f4e8c; }
+.contents a { color: inherit; }
+code, pre { background: none; }
+code { padding: 0; }
+pre { padding: .8em 1em; border: 1px solid #c8c8c8; border-radius: 0; }
+blockquote { border-left: 0; padding: 0 1.25em; font-style: italic; }
+:is(blockquote, h3) :is(em, i, code, kbd, pre, samp) { font-style: normal; }
+table { border-top: 1.5px solid #1a1a1a; border-bottom: 1.5px solid #1a1a1a; }
+th, td { border: 0; }
+th { background: none; }
+thead th, tr:not(:has(td)) > th { border-bottom: 1px solid #1a1a1a; }
+@page { @bottom-center { font-family: Cambria, Georgia, serif; } }
+`,
+  compact: `
+body { font-size: ${TEXT_POINTS.compact}pt; line-height: 1.4; }
+h1, h2, h3, h4, h5, h6 { margin: 1em 0 .4em; }
+h1 { font-size: 1.6em; } h2 { font-size: 1.3em; } h3 { font-size: 1.1em; }
+h1, h2 { padding-bottom: .2em; }
+p, ul, ol, blockquote, table, pre, details { margin-bottom: .6em; }
+pre { padding: .6em .8em; line-height: 1.35; }
+th, td { padding: .2em .6em; }
+hr { margin: 1em 0; }
+.katex-display { margin: .6em 0; }
+.diagram { margin-bottom: .6em; }
+.contents { margin-bottom: 1.2em; }
+`,
+};
+
 export const PAGE_NUMBERS_CSS = `
 @page { @bottom-center { content: counter(page) " / " counter(pages); color: #59636e; font: 9pt "Segoe UI", system-ui, sans-serif; } }
 `;
+
+/** On narrower pages, lets two formulas still fit side by side in a table written as HTML. */
+export function cellFormulaCss(room: number): string {
+  return room < USUAL_ROOM ? `:root { --cell-formula: ${(room / 2 - 1.8).toFixed(2)}em; }\n` : "";
+}
 
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -89,6 +133,6 @@ export function unescapeHtml(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 }
 
-export function buildDocument(title: string, body: string, extraCss = ""): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${extraCss}${CSS}</style></head><body>${body}</body></html>`;
+export function buildDocument(title: string, body: string, style: RenderOptions["style"], extraCss = ""): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${extraCss}${CSS}${STYLES[style]}</style></head><body>${body}</body></html>`;
 }

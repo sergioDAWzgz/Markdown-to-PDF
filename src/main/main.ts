@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from "electron";
 import type { Api, Destination, RenderOptions, Result } from "../api";
 import { renderFile, type RenderedFile, type Renderers } from "../core/convert";
 import { MARKDOWN_EXTENSIONS } from "../core/markdown-files";
@@ -187,7 +187,8 @@ function createWindow(): void {
     width: 1100,
     height: 760,
     minWidth: 720,
-    minHeight: 480,
+    // Below this there is no room for the files, but the screen may have even less.
+    minHeight: Math.min(600, screen.getPrimaryDisplay().workAreaSize.height),
     title: "Markdown to PDF",
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true },
   });

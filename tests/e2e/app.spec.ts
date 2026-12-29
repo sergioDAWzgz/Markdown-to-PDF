@@ -721,6 +721,120 @@ test("remembers the options for page numbers and contents", async ({ page }) => 
   await expect(page.getByLabel("Load online images")).not.toBeChecked();
 });
 
+test("prints with the chosen margins and style, and remembers them", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", `# Title\n\nBodytext ${"word ".repeat(400)}\n\n| a | b |\n|---|---|\n| $\\sqrt{${"abc+".repeat(20)}x}$ | $\\sqrt{${"abc+".repeat(20)}x}$ |`);
+  const layouts = [["Narrow", "Compact", 0.5, 9.5], ["Normal", "Standard", 0.8, 11], ["Wide", "Classic", 1.25, 11]] as const;
+  await page.getByRole("button", { name: "Add files…" }).waitFor();
+  await expect(page.getByLabel("Margins")).toHaveValue("normal");
+  await expect(page.getByLabel("Style")).toHaveValue("standard");
+  await answerDialogs(app, [[source]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  for (const [margins, style, inches, points] of layouts) {
+    await page.getByLabel("Margins").selectOption(margins);
+    await page.getByLabel("Style").selectOption(style);
+    await page.getByLabel("Page numbers").check();
+    const target = path.join(dir, `${margins}.pdf`);
+    await answerDialogs(app, [], target);
+    await page.getByRole("button", { name: "Convert to PDF" }).click();
+    await expect(page.locator("li")).toContainText(`Saved as ${margins}.pdf`);
+    const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+    const sheet = await document.getPage(1);
+    const items = (await sheet.getTextContent()).items as { str: string; height: number; width: number; transform: number[] }[];
+    const body = items.find((item) => item.str.startsWith("Bodytext"))!;
+    expect(body.transform[4]! / 72).toBeCloseTo(inches, 1);
+    // A table that did not fit would shrink the whole page.
+    expect(body.height).toBeCloseTo(points, 0);
+    const right = Math.max(...items.map((item) => item.transform[4]! + item.width));
+    expect(right).toBeLessThan(sheet.view[2]! - inches * 72 + 2);
+    expect(items.map((item) => item.str).join("")).toContain(`1 / ${document.numPages}`);
+  }
+  await page.reload();
+  await expect(page.getByLabel("Margins")).toHaveValue("wide");
+  await expect(page.getByLabel("Style")).toHaveValue("classic");
+});
+
+test("fits tables between wide margins without shrinking the page", async ({ app, page, dir }) => {
+  const wide = `$\\sqrt{${Array.from({ length: 36 }, () => "ab").join("+")}}$`;
+  const files = {
+    headers: "| RESPONSABLE | DESCRIPCIÓN | PRESUPUESTO | VENCIMIENTO | COMENTARIOS |\n|---|---|---|---|---|\n| a | b | c | d | e |",
+    html: `<table><tr><td>\n\n${wide}\n\n</td><td>\n\n${wide}\n\n</td></tr></table>`,
+    quoted: `> - | a |\n>   |---|\n>   | ${wide} |`,
+  };
+  const sources = Object.entries(files).map(([name, content]) => write(dir, `${name}.md`, `Bodytext\n\n${content}`));
+  await answerDialogs(app, [sources]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  for (const [style, margins, size] of [["Standard", "Wide", "A4"], ["Classic", "Wide", "Letter"], ["Classic", "Normal", "A4"]] as const) {
+    const out = path.join(dir, `${style}-${margins}`);
+    mkdirSync(out);
+    await answerDialogs(app, [[out]]);
+    await page.getByLabel("Style").selectOption(style);
+    await page.getByLabel("Margins").selectOption(margins);
+    await page.getByLabel("Page size").selectOption(size);
+    await page.getByRole("button", { name: "Convert 3 files to PDF" }).click();
+    await expect.poll(() => readdirSync(out).length).toBe(3);
+    await expect(page.getByRole("button", { name: "Convert 3 files to PDF" })).toBeEnabled();
+    for (const name of Object.keys(files)) {
+      const document = await getDocument({ data: new Uint8Array(readFileSync(path.join(out, `${name}.pdf`))), verbosity: 0 }).promise;
+      const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+      expect.soft(items.find((item) => item.str.includes("Bodytext"))!.height, `${name} ${style} ${margins}`).toBeGreaterThan(10.95);
+    }
+  }
+});
+
+test("keeps what the author wrote visible in the classic style", async ({ app, page, dir }) => {
+  const source = write(
+    dir,
+    "a.md",
+    "> Quote *quoted* `code`\n\n### Third *level*\n\nPlain *plain*\n\n" +
+      '<div align="right"><h1>Right</h1></div>\n\n<h1>Centered</h1>\n\n' +
+      "<table><tr><th>Header</th><th>x</th></tr><tr><th>Row</th><td>y</td></tr></table>",
+  );
+  await answerDialogs(app, [[source]]);
+  await page.getByLabel("Style").selectOption("Classic");
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const preview = page.frameLocator("#preview");
+  for (const [text, style] of [["quoted", "normal"], ["code", "normal"], ["level", "normal"], ["plain", "italic"]] as const) {
+    await expect.soft(preview.getByText(text, { exact: true })).toHaveCSS("font-style", style);
+  }
+  await expect.soft(preview.getByRole("heading", { name: "Right" })).not.toHaveCSS("text-align", "center");
+  await expect.soft(preview.getByRole("heading", { name: "Centered" })).toHaveCSS("text-align", "center");
+  await expect.soft(preview.getByText("Header")).toHaveCSS("border-bottom-style", "solid");
+  await expect.soft(preview.getByText("Row")).toHaveCSS("border-bottom-style", "none");
+});
+
+test("fits on small screens", async ({ dir }) => {
+  const app = await _electron.launch({ args: [".", `--user-data-dir=${path.join(dir, "profile")}`, "--force-device-scale-factor=2.5"] });
+  try {
+    await app.firstWindow();
+    const [least, screenHeight] = await app.evaluate(({ BrowserWindow, screen }) => [
+      BrowserWindow.getAllWindows()[0]!.getMinimumSize()[1]!,
+      screen.getPrimaryDisplay().workAreaSize.height,
+    ]);
+    expect(least).toBeLessThanOrEqual(screenHeight!);
+  } finally {
+    await app.close();
+  }
+});
+
+test("keeps room for the files in the smallest window", async ({ app, page }) => {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(100, 100));
+  await expect.poll(() => page.evaluate(() => innerHeight)).toBeLessThan(620);
+  expect(await page.locator("#files").evaluate((list) => list.clientHeight)).toBeGreaterThan(80);
+  await expect(page.getByRole("button", { name: "Convert to PDF" })).toBeInViewport({ ratio: 1 });
+});
+
+test("changes the preview with the style", async ({ app, page, dir }) => {
+  await answerDialogs(app, [[write(dir, "a.md", "Text\n\n# A\n\n# B")]]);
+  await page.getByLabel("Table of contents").check();
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const text = page.frameLocator("#preview").getByText("Text");
+  await expect(text).toHaveCSS("font-family", /^"Segoe UI"/);
+  await page.getByLabel("Style").selectOption("Classic");
+  await expect(text).toHaveCSS("font-family", /^Cambria/);
+  const entry = page.frameLocator("#preview").getByRole("link", { name: "A" });
+  await expect(entry).toHaveCSS("color", await text.evaluate((element) => getComputedStyle(element).color));
+});
+
 test("judges the size of formulas on the chosen page", async ({ app, page, dir }) => {
   const sum = Array.from({ length: 29 }, () => "abc").join("+");
   const source = write(dir, "a.md", `$$\n\\sqrt{${sum}}\n$$`);

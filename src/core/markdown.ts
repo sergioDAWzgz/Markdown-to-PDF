@@ -5,6 +5,7 @@ import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import sanitizeHtml from "sanitize-html";
 import { unescapeHtml } from "./document";
+import { USUAL_ROOM } from "./page";
 import type { ResolveImage } from "./images";
 import { Inserts, type Insert } from "./inserts";
 import { resolveWebLink, type ResolveLink } from "./links";
@@ -226,7 +227,8 @@ const CELL_PADDING_CHARACTERS = 3;
  * This marks the cells whose words all fit in an even share of the page, to keep those whole,
  * and tells the formulas in a table how many columns they share the page with.
  */
-function prepareTables(tokens: Token[]): void {
+function prepareTables(tokens: Token[], pageRoom: number): void {
+  const characters = PAGE_CHARACTERS * Math.min(1, pageRoom / USUAL_ROOM);
   let room = 0;
   let columns = 0;
   tokens.forEach((token, index) => {
@@ -235,7 +237,7 @@ function prepareTables(tokens: Token[]): void {
       for (let next = index; tokens[next]!.type !== "thead_close"; next++) {
         if (tokens[next]!.type === "th_open") columns++;
       }
-      room = Math.floor(PAGE_CHARACTERS / columns) - CELL_PADDING_CHARACTERS;
+      room = Math.floor(characters / columns) - CELL_PADDING_CHARACTERS;
     } else if (token.type === "th_open" || token.type === "td_open") {
       const children = tokens[index + 1]?.children ?? [];
       for (const child of children) {
@@ -310,13 +312,13 @@ export function renderMarkdown(
   source: string,
   resolveImage: ResolveImage,
   resolveLink: ResolveLink = resolveWebLink,
-  { dollarFormulas } = { dollarFormulas: true },
+  { dollarFormulas = true, room = USUAL_ROOM }: { dollarFormulas?: boolean; room?: number } = {},
 ): RenderedMarkdown {
   const markdown = parsers[dollarFormulas ? "withDollars" : "withoutDollars"];
   const inserts = new Inserts();
   const env: RenderEnv = { inserts };
   const tokens = markdown.parse(source, env);
-  prepareTables(tokens);
+  prepareTables(tokens, room);
   const sanitized = sanitize(markdown.renderer.render(tokens, markdown.options, env), resolveImage, resolveLink);
   const { html, title } = identifyHeadings(sanitized, inserts);
   return { html, title, inserts };
