@@ -7,14 +7,21 @@ import { createImageResolver } from "./images";
 import { createLinkResolver, encodeSpaces, type Output } from "./links";
 import type { Drawing, Insert } from "./inserts";
 import { renderMarkdown } from "./markdown";
-import { pageRoom, pageWidth } from "./page";
+import { pageRoom, pageWidth, SMALLEST_POINTS } from "./page";
 import { decodeSource, stripFrontMatter } from "./source";
+import { fitTables, numberTables, type TableFit } from "./tables";
 
-/** What the core needs from the outside. Only used by documents that have formulas or diagrams. */
+/** What the core needs from the outside. Only used by documents that have formulas, diagrams or tables. */
 export interface Renderers {
   mathCss(): Promise<string>;
   /** Returns one drawing per insert, in the same order. `room` is the width of the page, relative to the size of its text. */
   draw(inserts: Insert[], room: number): Promise<Drawing[]>;
+  /**
+   * Finds how the tables that are wider than a page of that width, in pixels, can fit in it. The tables
+   * are the ones that `numberTables` numbered. `smallest` is the size of text, in points, that is still
+   * easy to read.
+   */
+  measureTables(document: string, width: number, smallest: number): Promise<TableFit[]>;
   /** Returns the positions of the formulas that are too small on a page of that width, in pixels. */
   findHardToRead(document: string, width: number): Promise<number[]>;
   /** Downloads an image of a server that may not have https. Returns a data URI, if it can. */
@@ -85,7 +92,7 @@ export async function renderFile(
     await embed(insecure, images.use, renderers.download);
     rendered = render();
   }
-  const { html, title, inserts } = rendered;
+  const { title, inserts } = rendered;
 
   const warnings = new Set([...images.warnings, ...links.warnings]);
   const drawings = inserts.items.length ? await renderers.draw(inserts.items, room) : [];
@@ -104,13 +111,18 @@ export async function renderFile(
   });
 
   const mathCss = inserts.items.some(({ kind }) => kind === "formula") ? await renderers.mathCss() : "";
-  const anchors = output && Object.keys(output.pdfs).length ? linkHeadings(html) : "";
   const css = mathCss + (options.pageNumbers ? PAGE_NUMBERS_CSS : "") + cellFormulaCss(room);
   const build = (body: string) =>
-    buildDocument(title ?? path.parse(file).name, inserts.fill(body, contents) + anchors, options.style, css);
+    buildDocument(title ?? path.parse(file).name, inserts.fill(body, contents), options.style, css);
+  let { html } = rendered;
+  if (html.includes("<table")) {
+    const numbered = build(numberTables(html));
+    html = fitTables(html, await renderers.measureTables(numbered, pageWidth(options, options.landscape), SMALLEST_POINTS));
+  }
+  const anchors = output && Object.keys(output.pdfs).length ? linkHeadings(html) : "";
   const listSections = options.contents ? addContents(html, inserts) : undefined;
-  const withPages = listSections && ((places: Places) => build(listSections(places)));
-  const document = withPages?.(new Map()) ?? build(html);
+  const withPages = listSections && ((places: Places) => build(listSections(places) + anchors));
+  const document = withPages?.(new Map()) ?? build(html + anchors);
   if (drawings.some((drawing) => "shrinks" in drawing && drawing.shrinks)) {
     const hard = await renderers.findHardToRead(document, pageWidth(options, options.landscape));
     const always =

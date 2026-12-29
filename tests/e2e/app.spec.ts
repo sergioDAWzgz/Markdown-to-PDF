@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { _electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import type { RenderOptions } from "../../src/api";
 
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
@@ -779,6 +780,227 @@ test("fits tables between wide margins without shrinking the page", async ({ app
       expect.soft(items.find((item) => item.str.includes("Bodytext"))!.height, `${name} ${style} ${margins}`).toBeGreaterThan(10.95);
     }
   }
+});
+
+test("keeps the size of the text with formulas in headings and with wide tables", async ({ app, page, dir }) => {
+  const root = (terms: number) => `$\\sqrt{${Array.from({ length: terms }, () => "ab").join("+")}}$`;
+  const table = (columns: number, cell: string) =>
+    [cell, "---", cell].map((content) => `|${` ${content} |`.repeat(columns)}`).join("\n");
+  const cells = (columns: number, cell: string) => `<td>${cell}</td>`.repeat(columns);
+  // Each with how many times the letter Z has to be in the PDF.
+  const files: Record<string, [string, number]> = {
+    title: [`# Z ${root(11)}`, 1],
+    section: [`## Z ${root(12)}`, 1],
+    html: [`<h1>\n\nZ ${root(11)}\n\n</h1>`, 1],
+    nested: [`- - - - # Z ${root(7)}`, 1],
+    words: [table(40, "Zwords"), 80],
+    formulas: [table(22, "$Z^2+y^2$"), 44],
+    emoji: [table(32, "Z✅"), 64],
+    checkboxes: [`<table><tr>${cells(31, 'Z<input type="checkbox">')}</tr></table>`, 31],
+    lists: [`<table><tr>${cells(22, "<ul><li>Z</li></ul>")}</tr></table>`, 22],
+    inner: [`<table><tr><td><table><tr><td>Z</td></tr></table></td>${cells(30, "Zval")}</tr></table>`, 31],
+    spans: [`<table><tr>${'<td rowspan="2">Zx</td>'.repeat(12)}<td colspan="12">Z</td></tr><tr>${cells(12, "Zx")}</tr></table>`, 25],
+    headings: [`<table><tr>${cells(24, "<h1>Zw</h1>")}</tr></table>`, 24],
+    capitals: [table(4, "MMMMMMMMMMMMMZ"), 8],
+  };
+  const sources = Object.entries(files).map(([name, [content]]) => write(dir, `${name}.md`, `Bodytext\n\n${content}`));
+  await answerDialogs(app, [sources]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const convert = page.getByRole("button", { name: `Convert ${sources.length} files to PDF` });
+  for (const [margins, style, points] of [["Normal", "Standard", 10.95], ["Wide", "Compact", 9.45]] as const) {
+    const out = path.join(dir, style);
+    mkdirSync(out);
+    await answerDialogs(app, [[out]]);
+    await page.getByLabel("Margins").selectOption(margins);
+    await page.getByLabel("Style").selectOption(style);
+    await convert.click();
+    await expect.poll(() => readdirSync(out).length, { timeout: 25_000 }).toBe(sources.length);
+    await expect(convert).toBeEnabled();
+    for (const [name, [, count]] of Object.entries(files)) {
+      const document = await getDocument({ data: new Uint8Array(readFileSync(path.join(out, `${name}.pdf`))), verbosity: 0 }).promise;
+      const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+      expect.soft(items.find((item) => item.str.includes("Bodytext"))!.height, `${name} ${style}`).toBeGreaterThan(points);
+      expect.soft(items.map((item) => item.str).join("").match(/Z/g), `${name} ${style}`).toHaveLength(count);
+      const letters = items.filter((item) => item.str.includes("Z")).map((item) => item.height);
+      expect.soft(Math.min(...letters), `${name} ${style}`).toBeGreaterThan(4);
+    }
+  }
+});
+
+test("keeps short words whole in tables with many columns, even next to a long address", async ({ app, page, dir }) => {
+  const table = (head: string[], cells: string[]) => [head, head.map(() => "---"), cells].map((row) => `| ${row.join(" | ")} |`).join("\n");
+  const months = ["Product", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Total", "Mean", "State", "Zone"];
+  const values = ["Screws", ...Array.from({ length: 12 }, (_, i) => String(120 + i * 7)), "1,902", "158.5", "active", "north"];
+  const address = `https://example.com/${"path/".repeat(20)}`;
+  const files = {
+    months: [table(months, values), [...months, ...values]],
+    address: [table([...months, "Web"], [...values, address]), [...months, ...values, "Web"]],
+    html: [`<table><tr>${months.map((name) => `<td>${name}</td>`).join("")}</tr></table>`, months],
+  } as const;
+  const sources = Object.entries(files).map(([name, [content]]) => write(dir, `${name}.md`, `Bodytext\n\n${content}`));
+  const out = path.join(dir, "out");
+  mkdirSync(out);
+  await answerDialogs(app, [sources, [out]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert 3 files to PDF" }).click();
+  await expect.poll(() => readdirSync(out).length, { timeout: 25_000 }).toBe(3);
+  await expect(page.getByRole("button", { name: "Convert 3 files to PDF" })).toBeEnabled();
+  for (const [name, [, words]] of Object.entries(files)) {
+    const document = await getDocument({ data: new Uint8Array(readFileSync(path.join(out, `${name}.pdf`))), verbosity: 0 }).promise;
+    const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number }[];
+    expect.soft(items.map((item) => item.str.trim()), name).toEqual(expect.arrayContaining([...words]));
+    expect.soft(items.find((item) => item.str.includes("Bodytext"))!.height, name).toBeGreaterThan(10.95);
+    expect.soft(Math.min(...items.filter((item) => item.str.trim()).map((item) => item.height)), name).toBeGreaterThan(6.9);
+  }
+});
+
+/** Converts one document per table, and returns the text of each PDF with its size and place. */
+async function printTables(app: ElectronApplication, page: Page, dir: string, tables: Record<string, string>) {
+  const names = Object.keys(tables);
+  const sources = names.map((name) => write(dir, `${name}.md`, `Bodytext\n\n${tables[name]}\n\nAftertext`));
+  const out = path.join(dir, "out");
+  mkdirSync(out);
+  await answerDialogs(app, [sources, [out]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const convert = page.getByRole("button", { name: `Convert ${names.length} files to PDF` });
+  await convert.click();
+  await expect.poll(() => readdirSync(out).length, { timeout: 25_000 }).toBe(names.length);
+  await expect(convert).toBeEnabled();
+  const printed: Record<string, { text: string; size: number; x: number }[]> = {};
+  for (const name of names) {
+    const document = await getDocument({ data: new Uint8Array(readFileSync(path.join(out, `${name}.pdf`))), verbosity: 0 }).promise;
+    const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; height: number; transform: number[] }[];
+    printed[name] = items
+      .filter((item) => item.str.trim())
+      .map((item) => ({ text: item.str.trim(), size: item.height, x: Math.round(item.transform[4]!) }));
+  }
+  return printed;
+}
+const rows = (...cells: string[][]) =>
+  [cells[0]!, cells[0]!.map(() => "---"), ...cells.slice(1)].map((row) => `| ${row.join(" | ")} |`).join("\n");
+const image = (width: number, height: number) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`;
+
+test("measures tables with their images, not with the text that replaces them", async ({ app, page, dir }) => {
+  write(dir, "icon.svg", image(16, 16));
+  write(dir, "wide.svg", image(900, 200));
+  const head = ["Product", "Status", "Location", "City", "Provider", "Quantity", "A", "B"];
+  const icons = (alt: string) => rows(head, ["Bolt", "yes", "north", "Vigo", "Acme", "12", `![${alt}](icon.svg)`, `![${alt}](icon.svg)`]);
+  const words = ["Screwdriver", "available", "Warehouse", "Barcelona", "Supplier"];
+  const printed = await printTables(app, page, dir, {
+    plain: icons(""),
+    named: icons("Increasing-every-month"),
+    picture: rows(["Product", "Picture", "Status", "Location", "City", "Provider"], [words[0]!, "![x](wide.svg)", ...words.slice(1)]),
+  });
+  expect(printed["named"]).toEqual(printed["plain"]);
+  expect(printed["picture"]!.map(({ text }) => text)).toEqual(expect.arrayContaining(words));
+});
+
+test("fits tables with images that are not available", async ({ app, page, dir }) => {
+  const head = ["Feature", "Windows", "macOS", "Linux", "Android", "Compliance", "Tablets", "Browsers"];
+  const many = Array.from({ length: 24 }, () => "Zx");
+  const tables = {
+    missing: rows(head, ["Printing", ...head.slice(1).map(() => "![Implemented](missing.png)")]),
+    // This server does not exist.
+    unreachable: rows(head, ["Printing", ...head.slice(1).map(() => "![Implemented](https://example.invalid/a.png)")]),
+    many: rows(many, many.map(() => "![Implemented](missing.png)")),
+  };
+  const printed = await printTables(app, page, dir, tables);
+  for (const [name, items] of Object.entries(printed)) {
+    expect.soft(items.find(({ text }) => text.includes("Bodytext"))!.size, name).toBeGreaterThan(10.95);
+  }
+  expect(printed["many"]!.filter(({ text }) => text === "Zx")).toHaveLength(24);
+});
+
+test("leaves alone a table whose words fit almost exactly", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", rows(Array(10).fill("Department"), Array(10).fill("value")));
+  await answerDialogs(app, [[source]]);
+  await page.getByLabel("Style").selectOption("Compact");
+  await page.getByLabel("Margins").selectOption("Wide");
+  await page.getByLabel("Orientation").selectOption("Landscape");
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(page.frameLocator("#preview").locator("table")).not.toHaveClass(/tight/);
+});
+
+test("leaves room for long words in tables with many columns", async ({ app, page, dir }) => {
+  const head = ["Identifier", "Description", "Category", "Quantity", "UnitPrice", "Currency", "Discount", "Supplier", "Warehouse", "Available"];
+  const values = ["1000234", "Steel", "Hardware", "12500", "1234.56", "EUR", "10%", "Contoso", "Rotterdam", "yes"];
+  const text = "Internationalization of the product needs several more weeks of work before it can be sold";
+  const html = (...cells: string[][]) => `<table>${cells.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</table>`;
+  const code = [["Variable", "Old name", "Meaning"], ["APPLICATION_DATABASE_CONNECTION_POOL_SIZE", "APP_DATABASE_CONNECTION_POOL_MAXIMUM_SIZE", "Connections kept open"]];
+  const printed = await printTables(app, page, dir, {
+    markdown: rows([...head, "Info"], [...values, text]),
+    html: html([...head, "Info"], [...values, text]),
+    code: rows(head, values.map((value) => `\`${value}\``)),
+    names: html(...code),
+    fits: html(["Variable", "Old name", "Meaning"], ["SIZE", "OLD", "Connections kept open"]),
+  });
+  const pieces = text.split(" ").slice(1);
+  for (const name of ["markdown", "html"]) {
+    const lines = printed[name]!.map((item) => item.text);
+    expect.soft(lines, name).toEqual(expect.arrayContaining([...head, ...values]));
+    // The end of the long word may share its line with the next ones, but no other word is split.
+    expect.soft(pieces.filter((piece) => !lines.join(" ").split(" ").includes(piece)), name).toEqual([]);
+  }
+  for (const items of Object.values(printed)) expect.soft(Math.min(...items.map(({ size }) => size))).toBeGreaterThan(6.95);
+  // Only the long names are split there, so nothing is gained by changing the table.
+  expect(printed["names"]!.find((item) => item.text === "Variable")).toEqual(printed["fits"]!.find((item) => item.text === "Variable"));
+});
+
+test("closes the drawing page that crashes while it waits", async ({ app, page, dir }) => {
+  const [first, second] = ["a", "b"].map((name) => write(dir, `${name}.md`, `| ${name} |\n|---|\n| 1 |`));
+  // The second preview waits for the crash itself, because how long it takes depends on the computer.
+  const pages = await app.evaluateHandle(({ app }) => {
+    let crashed = () => {};
+    const pages = { opened: 0, crash: new Promise<void>((resolve) => (crashed = resolve)) };
+    app.on("browser-window-created", (_event, { webContents }) => {
+      if (++pages.opened > 1) return;
+      webContents.once("render-process-gone", crashed);
+      // A slow crash comes after the page was closed for being idle.
+      webContents.once("destroyed", crashed);
+      const run = webContents.executeJavaScript.bind(webContents);
+      webContents.executeJavaScript = async (...args) => {
+        const result = await run(...args);
+        setTimeout(() => webContents.isDestroyed() || webContents.forcefullyCrashRenderer(), 5);
+        return result;
+      };
+    });
+    return pages;
+  });
+  const options: RenderOptions = { pageSize: "A4", landscape: false, onlineImages: false, dollarFormulas: true, pageNumbers: false, contents: false, style: "standard", margins: "normal" };
+  const preview = (file: string) => page.evaluate(([file, options]) => window.api.preview(file, options), [file, options] as const);
+  await preview(first!);
+  await pages.evaluate(({ crash }) => crash);
+  await preview(second!);
+  expect(await pages.evaluate(({ opened }) => opened)).toBe(2);
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+});
+
+test("shows tables even when they cannot be measured", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", "| Apple | Pear |\n|---|---|\n| 1 | 2 |");
+  await answerDialogs(app, [[source]]);
+  await app.evaluate(({ app }) => {
+    app.on("browser-window-created", (_event, window) => {
+      window.loadFile = () => Promise.reject(new Error("The page did not open."));
+    });
+  });
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(page.frameLocator("#preview").getByText("Apple")).toBeVisible();
+});
+
+test("leaves alone the tables and headings that fit", async ({ app, page, dir }) => {
+  const formula = `$\\sqrt{${Array.from({ length: 6 }, () => "ab").join("+")}}$`;
+  const source = write(dir, "a.md", `# Before ${formula} after\n\n|${" 1 |".repeat(16)}\n|${"---|".repeat(16)}\n|${" 2 |".repeat(16)}`);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(page.frameLocator("#preview").locator("table")).not.toHaveClass(/tight/);
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.locator("li")).toContainText("Saved as a.pdf");
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  const items = (await (await document.getPage(1)).getTextContent()).items as { str: string; transform: number[] }[];
+  const [before, after] = ["Before", "after"].map((text) => items.find((item) => item.str.includes(text))!.transform[5]!);
+  expect(after).toBeCloseTo(before!, 0);
 });
 
 test("keeps what the author wrote visible in the classic style", async ({ app, page, dir }) => {

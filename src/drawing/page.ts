@@ -1,6 +1,7 @@
 import mermaid from "mermaid";
 import type { Drawing, Insert } from "../core/inserts";
 import { TEXT_POINTS, USUAL_ROOM } from "../core/page";
+import { SHORT_WORD, type TableFit } from "../core/tables";
 import { breakFractions } from "./fractions";
 import { formulaHeight, loosenDelimiters, renderFormula } from "./formula";
 
@@ -27,24 +28,31 @@ const TABLE_WIDTH = 40;
 // What a list inside a quote takes.
 const INDENTATION = 4.1;
 const CELL_PADDING = 1.9;
+// A formula this narrow fits in any heading.
+const HEADING_WIDTH = 12;
 /** Formulas smaller than this, in pixels, are hard to read. Small text does not make them any easier. */
 const READABLE = 0.6 * FORMULA_SCALE * (TEXT_POINTS.standard / 72) * 96;
 let count = 0;
 
-/** Width of the widest part that cannot be split between lines, relative to the font size. */
-async function measure(html: string): Promise<number> {
+/** Width of the widest part that cannot be split between lines, or of it all, relative to the font size. */
+async function measureExactly(html: string, width: "min-content" | "max-content"): Promise<number> {
   const box = document.createElement("div");
   box.className = "measure";
   box.innerHTML = html;
   document.body.append(box);
   const formula = box.querySelector<HTMLElement>(".katex")!;
   Object.assign(box.style, { position: "absolute", width: "0" });
-  Object.assign(formula.style, { display: "inline-block", width: "min-content", whiteSpace: "normal", fontSize: "100px" });
+  Object.assign(formula.style, { display: "inline-block", width, whiteSpace: "normal", fontSize: "100px" });
   void formula.offsetWidth; // Starts loading the fonts it uses.
   await document.fonts.ready;
-  const { width } = formula.getBoundingClientRect();
+  const { width: pixels } = formula.getBoundingClientRect();
   box.remove();
-  return (width / 100) * 1.02;
+  return pixels / 100;
+}
+
+/** Width of the widest part that cannot be split between lines, with some room to spare. */
+async function measure(html: string): Promise<number> {
+  return (await measureExactly(html, "min-content")) * 1.02;
 }
 
 function render(source: string, display: boolean): string {
@@ -66,7 +74,7 @@ function guaranteedRoom({ display, columns }: Insert, scale: number): number {
 
 /** Formulas that may not fit are wrapped so that they shrink to the space available. */
 async function drawFormula(insert: Insert, index: number, scale: number): Promise<Drawing> {
-  const { source, display, columns } = insert;
+  const { source, display, columns, heading } = insert;
   let html = render(source, display);
   let width = await measure(html);
   const natural = width * FORMULA_SCALE;
@@ -95,6 +103,13 @@ async function drawFormula(insert: Insert, index: number, scale: number): Promis
       return { width: await measure(rendered), height: formulaHeight(rendered) };
     }
   }
+  if (heading && !display && !columns) {
+    if (width * FORMULA_SCALE <= HEADING_WIDTH) return { content: html };
+    // More room than it needs could send the text after it to the next line.
+    const [part, whole] = [await measureExactly(html, "min-content"), await measureExactly(html, "max-content")];
+    const style = `--width:${(part * 1.01).toFixed(3)};--natural:${(whole + 0.002).toFixed(3)}`;
+    return { content: `<span class="fit heading-fit" data-formula="${index}" style="${style}">${html}</span>`, shrinks: true };
+  }
   // What was cut to the width of the page may still be too wide for a heading.
   if (width * FORMULA_SCALE <= (loosened && !columns ? WIDE_DISPLAY * scale : room)) return { content: html };
   const fit = `<span class="fit" data-formula="${index}" style="--width:${width.toFixed(2)}">${html}</span>`;
@@ -108,10 +123,10 @@ async function drawFormula(insert: Insert, index: number, scale: number): Promis
 }
 
 /**
- * Lays a document out as on a page of that width, in pixels, and returns the formulas that end up
- * too small. The document is sanitized, and its frame can neither run scripts nor load anything.
+ * Lays a document out as on a page of that width, in pixels, and gives it to `use`. The document is
+ * sanitized, and its frame can neither run scripts nor load anything.
  */
-async function findHardToRead(html: string, width: number): Promise<number[]> {
+async function layOut<T>(html: string, width: number, use: (page: Document) => T): Promise<T> {
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", "allow-same-origin");
   // A scroll bar would take some of the width.
@@ -124,12 +139,159 @@ async function findHardToRead(html: string, width: number): Promise<number[]> {
   const page = frame.contentDocument!;
   // On screen, the preview adds these.
   Object.assign(page.body.style, { maxWidth: "none", padding: "0" });
-  const small = [...page.querySelectorAll<HTMLElement>(".fit[data-formula]")].filter((fit) => {
-    const size = (element: Element) => parseFloat(frame.contentWindow!.getComputedStyle(element).fontSize);
-    return size(fit.querySelector(".katex")!) < READABLE;
+  await page.fonts.ready;
+  try {
+    return use(page);
+  } finally {
+    frame.remove();
+  }
+}
+
+/** Returns the formulas that end up too small on a page of that width. */
+function findHardToRead(html: string, width: number): Promise<number[]> {
+  return layOut(html, width, (page) =>
+    [...page.querySelectorAll<HTMLElement>(".fit[data-formula]")]
+      .filter((fit) => parseFloat(getComputedStyle(fit.querySelector(".katex")!).fontSize) < READABLE)
+      .map((fit) => Number(fit.dataset["formula"])),
+  );
+}
+
+/** Width that an element leaves for what it holds. */
+function innerWidth(element: Element): number {
+  const { paddingLeft, paddingRight, borderLeftWidth, borderRightWidth } = getComputedStyle(element);
+  const around = [paddingLeft, paddingRight, borderLeftWidth, borderRightWidth].reduce((sum, value) => sum + parseFloat(value), 0);
+  return element.getBoundingClientRect().width - around;
+}
+
+// Text is not exactly as wide on paper as it is here.
+const TABLE_MARGIN = 0.995;
+/** In case something in a table does not shrink along with its text. */
+const SMALLEST_SIZE = 0.2;
+
+interface MeasuredTable {
+  table: HTMLElement;
+  /** Width it can take. */
+  room: number;
+  /** It is not wider than the page as it is. */
+  fits: boolean;
+  /** Smallest size at which all its text is easy to read. */
+  least: number;
+  size: number;
+}
+
+/**
+ * Finds the size at which each table fits, from the one it has. Not all of a table shrinks along with
+ * its text. All change before any is measured, because each layout takes time.
+ */
+function shrink(tables: MeasuredTable[]): void {
+  let left = tables;
+  for (let tries = 0; left.length && tries < 12; tries++) {
+    for (const { table, size } of left) table.style.fontSize = `${size}em`;
+    const widths = left.map(({ table }) => table.getBoundingClientRect().width);
+    left = left.filter((measured, position) => {
+      const { room, size } = measured;
+      const width = widths[position]!;
+      if (width <= room || size === SMALLEST_SIZE) return false;
+      // Rounded down, or it could stop just short of fitting.
+      measured.size = Math.max(SMALLEST_SIZE, Math.floor(size * (room / width) * 1000) / 1000);
+      return true;
+    });
+  }
+}
+
+const WORD = /[\p{L}\p{N}.,]+/gu;
+// These are written without spaces, so a line may end anywhere.
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]+/u;
+
+/** Whether a short word of the table continues on the next line. */
+function splitsWords(table: HTMLElement): boolean {
+  const texts = table.ownerDocument.createTreeWalker(table, NodeFilter.SHOW_TEXT);
+  const range = table.ownerDocument.createRange();
+  while (texts.nextNode()) {
+    const text = texts.currentNode as Text;
+    if (text.parentElement!.closest(".katex")) continue;
+    for (const { 0: run, index: start } of text.data.matchAll(/\S+/g)) {
+      // The parts of an address are not words.
+      if (run.length < 2 || run.length > SHORT_WORD || NO_SPACES.test(run)) continue;
+      for (const { 0: word, index } of run.matchAll(WORD)) {
+        range.setStart(text, start + index);
+        range.setEnd(text, start + index + word.length);
+        const [first, ...others] = range.getClientRects();
+        if (others.some(({ top }) => top >= first!.bottom)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Whether a cell has words that may be split. The core already marked the ones whose words all fit. */
+function hasLongWords(cell: HTMLElement): boolean {
+  if (cell.classList.contains("whole-words")) return false;
+  const text = [...cell.querySelectorAll(".katex")].reduce((text, formula) => text.replace(formula.textContent!, " "), cell.textContent!);
+  return text.split(/\s+/).some((run) => run.length > SHORT_WORD && run.split(NO_SPACES).some((word) => word.length > SHORT_WORD));
+}
+
+/**
+ * Size of the smallest text of a table, relative to the rest. Formulas have their own limit, and marks like
+ * superscripts are always smaller than their text.
+ */
+function smallestText(table: HTMLElement): number {
+  const size = parseFloat(getComputedStyle(table).fontSize);
+  const small = [...table.querySelectorAll("code, kbd, pre, samp, small")].map((element) => parseFloat(getComputedStyle(element).fontSize) / size);
+  return small.reduce((least, ratio) => Math.min(least, ratio), 1);
+}
+
+/**
+ * Finds the tables that are wider than the page even at their narrowest, or that split short words, and
+ * how each can fit. Tables inside others are as narrow as their cell, so only the outer ones count.
+ */
+function measureTables(html: string, width: number, smallest: number): Promise<TableFit[]> {
+  return layOut(html, width, (page) => {
+    // Online images are not available here, but on paper they usually take the place of their text.
+    for (const image of page.images) if (image.hasAttribute("src") && !image.naturalWidth) image.removeAttribute("alt");
+    const tables = [...page.querySelectorAll<HTMLElement>("table[data-table]")].filter((table) => !table.parentElement!.closest("table"));
+    const rooms = tables.map((table) => innerWidth(table.parentElement!));
+    const split = tables.map(splitsWords);
+    // A word that almost fits here may fit on paper.
+    const doubtful = tables.filter((_, position) => split[position]);
+    for (const table of doubtful) table.style.fontSize = `${TABLE_MARGIN}em`;
+    for (const [position, table] of tables.entries()) split[position] &&= splitsWords(table);
+    for (const table of doubtful) table.style.fontSize = "";
+    // A table is never narrower than its content.
+    for (const table of tables) table.style.width = "0";
+    const widths = tables.map((table) => table.getBoundingClientRect().width);
+    const changed = tables.flatMap((table, position): MeasuredTable[] => {
+      const fits = widths[position]! <= rooms[position]! + 0.5;
+      if (fits && !split[position]) return [];
+      const text = parseFloat(getComputedStyle(table.parentElement!).fontSize) * smallestText(table);
+      return [{ table, room: rooms[position]! * TABLE_MARGIN, fits, least: ((smallest / 72) * 96) / text, size: 1 }];
+    });
+    const longCells = changed.map(({ table }) => [...table.querySelectorAll<HTMLElement>("[data-cell]")].filter(hasLongWords));
+    for (const { table } of changed) table.classList.add("tight", "keep-words");
+    for (const cell of longCells.flat()) cell.classList.add("long-words");
+    shrink(changed);
+    for (const { table } of changed) table.style.width = "";
+    const keepWords = changed.map(({ table, size, least, fits }) => size >= least && !(fits && splitsWords(table)));
+    const others = changed.filter(({ fits }, position) => !keepWords[position] && !fits);
+    for (const other of others) {
+      other.table.classList.remove("keep-words");
+      other.table.style.width = "0";
+      other.size = Math.min(1, other.least);
+    }
+    shrink(others);
+    return changed.flatMap(({ table, size, fits }, position): TableFit[] =>
+      fits && !keepWords[position]
+        ? []
+        : [
+            {
+              index: Number(table.dataset["table"]),
+              size,
+              keepWords: keepWords[position]!,
+              longCells: keepWords[position] ? longCells[position]!.map((cell) => Number(cell.dataset["cell"])) : [],
+            },
+          ],
+    );
   });
-  frame.remove();
-  return small.map((fit) => Number(fit.dataset["formula"]));
 }
 
 /** Removes the dates of a Gantt chart that would be printed on top of the previous one. */
@@ -166,4 +328,4 @@ async function draw(insert: Insert, index: number, room: number): Promise<Drawin
   }
 }
 
-Object.assign(window, { draw, findHardToRead });
+Object.assign(window, { draw, findHardToRead, measureTables });

@@ -5,6 +5,9 @@ export const MARGIN_INCHES: Record<RenderOptions["margins"], number> = { narrow:
 /** Size of the text of each style, in points. */
 export const TEXT_POINTS: Record<RenderOptions["style"], number> = { standard: 11, classic: 11, compact: 9.5 };
 
+/** Text smaller than this is hard to read, in points. */
+export const SMALLEST_POINTS = 7;
+
 const PIXELS_PER_INCH = 96;
 const PAPER_INCHES = { A4: [210 / 25.4, 297 / 25.4], Letter: [8.5, 11] } as const;
 

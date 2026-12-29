@@ -9,6 +9,8 @@ export interface Insert {
   display: boolean;
   /** Columns of the table it is in, if it is in one. */
   columns?: number | undefined;
+  /** It is in a heading, where the text may be larger. */
+  heading?: boolean | undefined;
 }
 
 /** HTML for a formula, an SVG file for a diagram. */
@@ -37,6 +39,11 @@ export class Inserts {
   /** Replaces the placeholders in plain text by what the author wrote. */
   toSources(text: string): string {
     return text.replace(this.#placeholder, (_, index: string) => this.items[Number(index)]!.source);
+  }
+
+  /** The drawings that go in a part of the document. */
+  within(html: string): Insert[] {
+    return [...html.matchAll(this.#placeholder)].map((match) => this.items[Number(match[1])]!);
   }
 
   withoutDiagrams(html: string): string {
