@@ -1,7 +1,7 @@
 {
   "name": "markdown-to-pdf",
   "productName": "Markdown to PDF",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Desktop app that converts Markdown files to PDF.",
   "author": "sergioDAWzgz",
   "license": "MIT",
