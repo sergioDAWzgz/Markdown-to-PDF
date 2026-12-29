@@ -42,7 +42,7 @@ async function openPage(): Promise<BrowserWindow> {
  * Draws formulas and diagrams in a hidden page without network, file or Node.js access.
  * A page that hangs or crashes is replaced, so one bad formula affects neither the app nor the others.
  */
-export async function draw(inserts: Insert[]): Promise<Drawing[]> {
+export async function draw(inserts: Insert[], room: number): Promise<Drawing[]> {
   const deadline = Date.now() + TOTAL_MS;
   const drawings: Drawing[] = [];
   let page: BrowserWindow | undefined;
@@ -55,7 +55,7 @@ export async function draw(inserts: Insert[]): Promise<Drawing[]> {
       page ??= await openPage();
       // The page reports its own errors, so this only rejects when the page is gone.
       const work: Promise<Drawing> = page.webContents
-        .executeJavaScript(`draw(${JSON.stringify(insert)}, ${index})`)
+        .executeJavaScript(`draw(${JSON.stringify(insert)}, ${index}, ${room})`)
         .catch(() => CRASHED);
       const drawing = (await withTimeout(work, TIMEOUT_MS[insert.kind])) ?? TOO_SLOW;
       drawings.push(drawing);

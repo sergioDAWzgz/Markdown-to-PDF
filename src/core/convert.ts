@@ -2,18 +2,19 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { RenderOptions } from "../api";
 import { addContents, headingIds, type Places } from "./contents";
-import { buildDocument, escapeHtml, PAGE_NUMBERS_CSS } from "./document";
+import { buildDocument, cellFormulaCss, escapeHtml, PAGE_NUMBERS_CSS } from "./document";
 import { createImageResolver } from "./images";
 import { createLinkResolver, encodeSpaces, type Output } from "./links";
 import type { Drawing, Insert } from "./inserts";
 import { renderMarkdown } from "./markdown";
+import { pageRoom, pageWidth } from "./page";
 import { decodeSource, stripFrontMatter } from "./source";
 
 /** What the core needs from the outside. Only used by documents that have formulas or diagrams. */
 export interface Renderers {
   mathCss(): Promise<string>;
-  /** Returns one drawing per insert, in the same order. */
-  draw(inserts: Insert[]): Promise<Drawing[]>;
+  /** Returns one drawing per insert, in the same order. `room` is the width of the page, relative to the size of its text. */
+  draw(inserts: Insert[], room: number): Promise<Drawing[]>;
   /** Returns the positions of the formulas that are too small on a page of that width, in pixels. */
   findHardToRead(document: string, width: number): Promise<number[]>;
   /** Downloads an image of a server that may not have https. Returns a data URI, if it can. */
@@ -30,9 +31,6 @@ export interface RenderedFile {
   /** Address of each document converted together with this one that it links to a section of. */
   linked: Map<string, string>;
 }
-
-/** Width of the page without its margins, in pixels. */
-const PAGE_WIDTHS = { A4: { portrait: 640, landscape: 969 }, Letter: { portrait: 662, landscape: 902 } };
 
 const MAX_DOWNLOADED = 100_000_000;
 const DOWNLOAD_MS = 15_000;
@@ -78,7 +76,9 @@ export async function renderFile(
   const images = createImageResolver(path.dirname(file), { online: options.onlineImages });
   const links = createLinkResolver(file, output);
   const source = stripFrontMatter(decodeSource(bytes));
-  const render = () => renderMarkdown(source, images.resolve, links.resolve, options);
+  const room = pageRoom(options);
+  const render = () =>
+    renderMarkdown(source, images.resolve, links.resolve, { dollarFormulas: options.dollarFormulas, room });
   let rendered = render();
   const insecure = images.insecure();
   if (insecure.length) {
@@ -88,7 +88,7 @@ export async function renderFile(
   const { html, title, inserts } = rendered;
 
   const warnings = new Set([...images.warnings, ...links.warnings]);
-  const drawings = inserts.items.length ? await renderers.draw(inserts.items) : [];
+  const drawings = inserts.items.length ? await renderers.draw(inserts.items, room) : [];
   const contents = inserts.items.map(({ kind, source, display }, index) => {
     const drawing = drawings[index]!;
     if ("error" in drawing) {
@@ -105,16 +105,16 @@ export async function renderFile(
 
   const mathCss = inserts.items.some(({ kind }) => kind === "formula") ? await renderers.mathCss() : "";
   const anchors = output && Object.keys(output.pdfs).length ? linkHeadings(html) : "";
-  const css = mathCss + (options.pageNumbers ? PAGE_NUMBERS_CSS : "");
+  const css = mathCss + (options.pageNumbers ? PAGE_NUMBERS_CSS : "") + cellFormulaCss(room);
   const build = (body: string) =>
-    buildDocument(title ?? path.parse(file).name, inserts.fill(body, contents) + anchors, css);
+    buildDocument(title ?? path.parse(file).name, inserts.fill(body, contents) + anchors, options.style, css);
   const listSections = options.contents ? addContents(html, inserts) : undefined;
   const withPages = listSections && ((places: Places) => build(listSections(places)));
   const document = withPages?.(new Map()) ?? build(html);
   if (drawings.some((drawing) => "shrinks" in drawing && drawing.shrinks)) {
-    const widths = PAGE_WIDTHS[options.pageSize];
-    const hard = await renderers.findHardToRead(document, options.landscape ? widths.landscape : widths.portrait);
-    const always = hard.length && !options.landscape ? await renderers.findHardToRead(document, widths.landscape) : hard;
+    const hard = await renderers.findHardToRead(document, pageWidth(options, options.landscape));
+    const always =
+      hard.length && !options.landscape ? await renderers.findHardToRead(document, pageWidth(options, true)) : hard;
     for (const index of hard) {
       const where = always.includes(index) ? "" : " in portrait";
       warnings.add(`Formula too wide to be printed at a readable size${where}: ${inserts.items[index]!.source.trim()}`);

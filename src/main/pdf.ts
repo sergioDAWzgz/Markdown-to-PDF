@@ -1,10 +1,10 @@
 import { BrowserWindow } from "electron";
 import type { RenderOptions } from "../api";
+import { MARGIN_INCHES } from "../core/page";
 import { publishDocument } from "./documents";
 
 const LOAD_TIMEOUT_MS = 30_000;
 const PRINT_TIMEOUT_MS = 120_000;
-const MARGIN_INCHES = 0.8;
 
 export interface PrintedPdf {
   data: Buffer;
@@ -37,6 +37,7 @@ export async function printToPdf(html: string, options: RenderOptions): Promise<
   webRequest.onCompleted(online, (request) => {
     if (request.webContentsId === id && request.statusCode >= 400) failedImages.add(request.url);
   });
+  const margin = MARGIN_INCHES[options.margins];
   try {
     // Resolves once every image has loaded or failed.
     await withTimeout(
@@ -50,7 +51,7 @@ export async function printToPdf(html: string, options: RenderOptions): Promise<
       printBackground: true,
       generateTaggedPDF: true,
       generateDocumentOutline: true,
-      margins: { top: MARGIN_INCHES, bottom: MARGIN_INCHES, left: MARGIN_INCHES, right: MARGIN_INCHES },
+      margins: { top: margin, bottom: margin, left: margin, right: margin },
     });
     const data = await withTimeout(printed, PRINT_TIMEOUT_MS, "The document took too long to print.");
     return { data, warnings: [...failedImages].map((address) => `Image could not be downloaded: ${address}`) };

@@ -15,6 +15,8 @@ const OPTIONS: RenderOptions = {
   dollarFormulas: true,
   pageSize: "A4",
   landscape: false,
+  margins: "normal",
+  style: "standard",
   pageNumbers: false,
   contents: false,
 };
@@ -71,6 +73,40 @@ describe("renderFile", () => {
     });
     expect((await run()).warnings).toEqual(["Formula too wide to be printed at a readable size: b"]);
     expect(all.findHardToRead).toHaveBeenCalledWith(expect.stringContaining("B"), 640);
+  });
+
+  it.each([
+    [{}, 640, 44],
+    [{ landscape: true }, 969, 44],
+    [{ pageSize: "Letter" }, 662, 45],
+    [{ pageSize: "Letter", landscape: true }, 902, 45],
+    [{ margins: "narrow" }, 698, 48],
+    [{ margins: "wide" }, 554, 38],
+    [{ margins: "wide", pageSize: "Letter" }, 576, 39],
+    [{ style: "compact" }, 640, 51],
+    [{ margins: "narrow", landscape: true }, 1027, 48],
+  ] as const)("fits formulas to the space that %o leaves", async (options, width, room) => {
+    const { all, run } = setup("$a$", { draw: vi.fn(async () => [{ content: "A", shrinks: true }]) });
+    await run(undefined, options);
+    expect(all.findHardToRead).toHaveBeenCalledWith(expect.anything(), width);
+    const [, given] = vi.mocked(all.draw).mock.calls[0]!;
+    expect(Math.round(given)).toBe(room);
+  });
+
+  it("keeps the words of a table whole only when they fit between the margins", async () => {
+    const { run } = setup("| RESPONSABLE | B | C | D | E |\n|---|---|---|---|---|\n| a | b | c | d | e |");
+    expect((await run()).document).toContain('<th class="whole-words">RESPONSABLE');
+    expect((await run(undefined, { margins: "wide" })).document).toContain("<th>RESPONSABLE");
+  });
+
+  it("only changes the look of the document with its style", async () => {
+    const { run } = setup("# Uno");
+    const [standard, classic, compact] = await Promise.all(
+      (["standard", "classic", "compact"] as const).map(async (style) => (await run(undefined, { style })).document),
+    );
+    const parts = (html: string) => /<style>([^]*)<\/style>([^]*)/.exec(html)!.slice(1) as [string, string];
+    expect(new Set([standard, classic, compact].map((html) => parts(html!)[1])).size).toBe(1);
+    expect(new Set([standard, classic, compact].map((html) => parts(html!)[0])).size).toBe(3);
   });
 
   it("says when a formula is only too wide in portrait", async () => {

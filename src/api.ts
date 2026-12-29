@@ -5,6 +5,9 @@ export interface RenderOptions {
   dollarFormulas: boolean;
   pageSize: "A4" | "Letter";
   landscape: boolean;
+  margins: "narrow" | "normal" | "wide";
+  /** Look of the document. */
+  style: "standard" | "classic" | "compact";
   /** Whether each page of the PDF has its number. */
   pageNumbers: boolean;
   /** Whether the document gets a table of contents. */
