@@ -9,7 +9,7 @@ import { pagesOfPlaces } from "../core/places";
 import { pdfName, planNames, replaceFile, writeWithoutOverwriting } from "../core/output";
 import { isDocumentUrl, publishDocument, registerDocumentScheme, serveDocuments } from "./documents";
 import { createDownloader } from "./download";
-import { draw, findHardToRead } from "./drawing";
+import { draw, findHardToRead, measureTables } from "./drawing";
 import { printToPdf, type PrintedPdf } from "./pdf";
 
 type Handlers = { [K in Exclude<keyof Api, "droppedPath" | "onActiveChange">]: Api[K] };
@@ -19,6 +19,7 @@ const renderers: Renderers = {
   mathCss: () => readFile(path.join(__dirname, "katex.css"), "utf8"),
   draw,
   findHardToRead,
+  measureTables,
   download: createDownloader(),
 };
 const conversions = new Set<Promise<unknown>>();

@@ -185,7 +185,10 @@ function slugify(text: string): string {
 // Only whole attributes count, because their text may look like an id.
 const OWN_ID = /^((?: [\w-]+(?:="[^"]*")?)*?) id="([^"]*)"/;
 
-/** Gives every heading, from Markdown or raw HTML, a unique id. Expects sanitized, well-formed HTML. */
+/**
+ * Gives every heading, from Markdown or raw HTML, a unique id, and marks the drawings in them.
+ * Expects sanitized, well-formed HTML.
+ */
 function identifyHeadings(html: string, inserts: Inserts): Pick<RenderedMarkdown, "html" | "title"> {
   const used = new Map<string, number>();
   for (const { 1: id, index } of html.matchAll(/ id="([^"]*)"/g)) {
@@ -197,6 +200,7 @@ function identifyHeadings(html: string, inserts: Inserts): Pick<RenderedMarkdown
   const identified = html.replace(
     /<(h[1-6])((?: [^>]*)?)>([\s\S]*?)<\/\1>/g,
     (heading, tag: string, attributes: string, content: string, start: number) => {
+      for (const insert of inserts.within(content)) insert.heading = true;
       const text = inserts.toSources(plainText(content));
       title ??= text || undefined;
       const own = OWN_ID.exec(attributes);

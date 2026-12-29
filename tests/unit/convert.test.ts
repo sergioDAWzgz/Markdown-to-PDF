@@ -29,6 +29,7 @@ function setup(source: string, renderers: Partial<Renderers> = {}) {
     mathCss: vi.fn(async () => ".math-css{}"),
     draw: vi.fn<Renderers["draw"]>(async (inserts) => inserts.map(() => ({ content: "<i>drawn</i>" }))),
     findHardToRead: vi.fn(async () => [] as number[]),
+    measureTables: vi.fn<Renderers["measureTables"]>(async () => []),
     download: vi.fn<Renderers["download"]>(async () => undefined),
     ...renderers,
   };
@@ -97,6 +98,19 @@ describe("renderFile", () => {
     const { run } = setup("| RESPONSABLE | B | C | D | E |\n|---|---|---|---|---|\n| a | b | c | d | e |");
     expect((await run()).document).toContain('<th class="whole-words">RESPONSABLE');
     expect((await run(undefined, { margins: "wide" })).document).toContain("<th>RESPONSABLE");
+  });
+
+  it("fits the tables that are too wide, and only measures documents with tables", async () => {
+    const table = "| a | b |\n|---|---|\n| 1 | 2 |";
+    const { all, run } = setup(`${table}\n\nx\n\n${table}`, {
+      measureTables: vi.fn(async () => [{ index: 1, size: 0.8, keepWords: true, longCells: [] }]),
+    });
+    const { document } = await run(undefined, { landscape: true });
+    expect(document.match(/<table[^>]*>/g)).toEqual(["<table>", '<table class="tight keep-words" style="font-size:0.8em">']);
+    expect(all.measureTables).toHaveBeenCalledWith(expect.stringContaining('<table data-table="1">'), 969, 7);
+    const plain = setup("# Plain");
+    await plain.run();
+    expect(plain.all.measureTables).not.toHaveBeenCalled();
   });
 
   it("only changes the look of the document with its style", async () => {

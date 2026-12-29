@@ -51,6 +51,8 @@ td .fit, th .fit { min-width: var(--cell-formula, 20em); }
 /* A formula in a table claims an even share of the page, and .room asks for its full width if there is more. */
 .cell-fit { display: block; }
 .cell-fit .fit { min-width: 0; }
+/* In a heading, a formula stays next to the text when it fits. --natural is its width in a single line. */
+.heading-fit { display: inline-block; max-width: 100%; contain-intrinsic-inline-size: calc(1.21em * var(--natural)); }
 .room { display: block; height: 0; overflow: hidden; }
 .room i { display: inline-block; width: 1em; }
 .contents { margin: 0 0 2em; }
@@ -61,10 +63,10 @@ td .fit, th .fit { min-width: var(--cell-formula, 20em); }
 .contents a { display: flex; align-items: last baseline; color: inherit; }
 .contents .text { min-width: 0; }
 /* A formula that shrinks takes the width it is given, and none when it is not given any. */
-.contents .text:has(.fit) { flex: 1; }
+.contents .text:has(.fit:not(.heading-fit)) { flex: 1; }
 .contents .katex-display { margin: 0; }
 .contents .leader { flex: 1; min-width: 1em; margin: 0 .4em; border-bottom: 1px dotted #59636e; }
-.contents .text:has(.fit) + .leader { flex: none; }
+.contents .text:has(.fit:not(.heading-fit)) + .leader { flex: none; }
 /* As wide for any number, so that writing it does not move the text. */
 .contents .page { flex: none; width: 2.3em; text-align: right; font-weight: 400; white-space: nowrap; }
 @media screen { .contents .leader, .contents .page { visibility: hidden; } }
@@ -116,6 +118,22 @@ hr { margin: 1em 0; }
 `,
 };
 
+/** For tables that would be wider than the page. See `fitTables`. */
+const TIGHT_TABLES = `
+.tight :is(th, td) { padding-left: .2em; padding-right: .2em; overflow-wrap: anywhere; }
+.tight.keep-words :is(th, td) { overflow-wrap: break-word; }
+/* About as wide as the longest of the short words. */
+.tight.keep-words .long-words { min-width: 7em; overflow-wrap: anywhere; }
+/* The text of an image that does not load. */
+.tight img { overflow-wrap: anywhere; }
+.tight :is(ul, ol) { padding-left: 1.2em; }
+.tight :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; }
+.tight :is(code, kbd) { padding-left: 0; padding-right: 0; }
+.tight pre { padding-left: .2em; padding-right: .2em; }
+.tight blockquote { padding: 0 .3em; border-left-width: 1px; }
+.tight input { width: 1em; height: 1em; margin: 0; font-size: inherit; }
+`;
+
 export const PAGE_NUMBERS_CSS = `
 @page { @bottom-center { content: counter(page) " / " counter(pages); color: #59636e; font: 9pt "Segoe UI", system-ui, sans-serif; } }
 `;
@@ -134,5 +152,5 @@ export function unescapeHtml(text: string): string {
 }
 
 export function buildDocument(title: string, body: string, style: RenderOptions["style"], extraCss = ""): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${extraCss}${CSS}${STYLES[style]}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${extraCss}${CSS}${STYLES[style]}${TIGHT_TABLES}</style></head><body>${body}</body></html>`;
 }

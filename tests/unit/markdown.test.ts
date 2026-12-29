@@ -276,6 +276,11 @@ describe("renderMarkdown", () => {
     expect(inserts.items.map(({ columns }) => columns)).toEqual([undefined, 3, 3, undefined]);
   });
 
+  it("tells which formulas are in a heading", () => {
+    const { inserts } = render("# T $a$\n\n$b$\n\n<h2>\n\n$c$\n\n</h2>");
+    expect(inserts.items.map(({ heading }) => heading)).toEqual([true, undefined, true]);
+  });
+
   it("uses the source of a formula in titles, anchors and alternative text", () => {
     const { html, title } = render("# Energy $E=mc$\n\n![Plot of $x^2$ here](a.png)");
     expect(title).toBe("Energy E=mc");
