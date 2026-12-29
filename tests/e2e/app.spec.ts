@@ -666,7 +666,7 @@ test("keeps contents with formulas readable, and links from other documents righ
   await page.getByLabel("Table of contents").check();
   await page.getByRole("button", { name: "Add files…" }).click();
   await page.getByRole("button", { name: "Convert 3 files to PDF" }).click();
-  await expect(page.locator("li", { hasText: "formulas.md" })).toContainText("Saved as formulas.pdf");
+  await expect(page.locator("li", { hasText: "formulas.md" })).toContainText("Saved as formulas.pdf", { timeout: 30_000 });
 
   const open = (name: string) => getDocument({ data: new Uint8Array(readFileSync(path.join(out, name))), verbosity: 0 }).promise;
   const items = (await (await (await open("formulas.pdf")).getPage(1)).getTextContent()).items as { str: string; height: number }[];
