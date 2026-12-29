@@ -1,4 +1,4 @@
-import { BrowserWindow } from "electron";
+import { BrowserWindow, type Session } from "electron";
 import type { RenderOptions } from "../api";
 import { MARGIN_INCHES } from "../core/page";
 import { publishDocument } from "./documents";
@@ -11,40 +11,82 @@ export interface PrintedPdf {
   warnings: string[];
 }
 
-async function withTimeout<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
+async function withTimeout<T>(work: Promise<T>, ms: number, message: string, signal?: AbortSignal): Promise<T> {
+  let stop = (): void => {};
+  const stopped = new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    const abort = () => reject(signal?.reason);
+    signal?.addEventListener("abort", abort);
+    stop = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
   });
   try {
-    return await Promise.race([work, timeout]);
+    return await Promise.race([work, stopped]);
   } finally {
-    clearTimeout(timer);
+    stop();
   }
 }
 
-/** Conversions must run one at a time: they share the session whose requests are watched. */
-export async function printToPdf(html: string, options: RenderOptions): Promise<PrintedPdf> {
+/** Images that each window could not load, by the id of its contents. */
+const failures = new Map<number, Set<string>>();
+let watched = false;
+
+/** A session has only one listener of each kind, and several documents may be printed at once. */
+function watchImages({ webRequest }: Session): void {
+  if (watched) return;
+  watched = true;
+  const online = { urls: ["https://*/*"] };
+  webRequest.onErrorOccurred(online, ({ webContentsId, url }) => void failures.get(webContentsId ?? 0)?.add(url));
+  webRequest.onCompleted(online, ({ webContentsId, url, statusCode }) => {
+    if (statusCode >= 400) failures.get(webContentsId ?? 0)?.add(url);
+  });
+}
+
+export interface PrintLimits {
+  /** Stops at once when it is aborted. */
+  signal?: AbortSignal;
+  /** How long to wait for the images before printing without the ones that are missing. */
+  imagesMs?: number;
+}
+
+export async function printToPdf(
+  html: string,
+  options: RenderOptions,
+  { signal, imagesMs }: PrintLimits = {},
+): Promise<PrintedPdf> {
+  signal?.throwIfAborted();
   const { url, release } = publishDocument(html, options);
   const window = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
   const failedImages = new Set<string>();
   const { id } = window.webContents;
-  const { webRequest } = window.webContents.session;
-  const online = { urls: ["https://*/*"] };
-  webRequest.onErrorOccurred(online, (request) => {
-    if (request.webContentsId === id) failedImages.add(request.url);
-  });
-  webRequest.onCompleted(online, (request) => {
-    if (request.webContentsId === id && request.statusCode >= 400) failedImages.add(request.url);
-  });
+  failures.set(id, failedImages);
+  watchImages(window.webContents.session);
   const margin = MARGIN_INCHES[options.margins];
+  let imagesTimer: NodeJS.Timeout | undefined;
+  let failedInTime: string[] | undefined;
+  if (imagesMs !== undefined) {
+    // The text is complete by then, so stopping only leaves out images.
+    window.webContents.once("dom-ready", () => {
+      imagesTimer = setTimeout(() => {
+        failedInTime = [...failedImages];
+        window.webContents.stop();
+      }, imagesMs);
+    });
+  }
   try {
     // Resolves once every image has loaded or failed.
+    const loaded = window.loadURL(url).catch((error: unknown) => {
+      if (!failedInTime) throw error;
+    });
     await withTimeout(
-      window.loadURL(url),
+      loaded,
       LOAD_TIMEOUT_MS,
       "The document took too long to load. Check its online images.",
+      signal,
     );
+    clearTimeout(imagesTimer);
     const printed = window.webContents.printToPDF({
       pageSize: options.pageSize,
       landscape: options.landscape,
@@ -53,11 +95,16 @@ export async function printToPdf(html: string, options: RenderOptions): Promise<
       generateDocumentOutline: true,
       margins: { top: margin, bottom: margin, left: margin, right: margin },
     });
-    const data = await withTimeout(printed, PRINT_TIMEOUT_MS, "The document took too long to print.");
-    return { data, warnings: [...failedImages].map((address) => `Image could not be downloaded: ${address}`) };
+    const data = await withTimeout(printed, PRINT_TIMEOUT_MS, "The document took too long to print.", signal);
+    const warnings = [...failedImages].map((address) =>
+      !failedInTime || failedInTime.includes(address)
+        ? `Image could not be downloaded: ${address}`
+        : `Image left out of the preview, because it takes too long to download: ${address}`,
+    );
+    return { data, warnings };
   } finally {
-    webRequest.onErrorOccurred(null);
-    webRequest.onCompleted(null);
+    clearTimeout(imagesTimer);
+    failures.delete(id);
     window.destroy();
     release();
   }

@@ -2,7 +2,7 @@
 
 Desktop app that converts Markdown files to PDF. Built with Electron and TypeScript.
 
-- Preview each document before converting it.
+- Preview the pages of each document, with their margins and page breaks, before converting it.
 - Convert one file, or several at once into a folder. Existing PDFs in that folder are never overwritten.
 - Tables, task lists, footnotes (`[^1]` or `^[inline]`), highlighted code, images, and basic HTML.
 - Math formulas (`$x^2$`, `$$…$$` or a `math` code block) and Mermaid diagrams (a `mermaid` code block).
@@ -45,6 +45,7 @@ npm start
 - `src/main`: windows, dialogs, and PDF printing.
 - `src/drawing`: the hidden page that draws formulas and diagrams.
 - `src/renderer`: the interface.
+- `src/preview`: the isolated page that shows the PDF in the preview.
 
 ## Security
 

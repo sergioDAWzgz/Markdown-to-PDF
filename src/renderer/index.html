@@ -30,11 +30,12 @@
         <button id="convert" class="primary" type="submit" disabled>Convert to PDF</button>
       </form>
     </aside>
-    <main>
+    <main id="main">
       <p id="message" role="status" hidden></p>
       <p id="announcer" aria-live="polite"></p>
       <p id="empty">Drop Markdown files here, or choose <strong>Add files…</strong></p>
-      <iframe id="preview" title="Preview" sandbox="" hidden></iframe>
+      <p id="preparing">Preparing the preview…</p>
+      <iframe id="preview" title="Preview" sandbox="allow-scripts allow-same-origin" hidden></iframe>
     </main>
     <script src="renderer.js"></script>
   </body>

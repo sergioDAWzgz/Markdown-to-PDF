@@ -34,12 +34,19 @@ button:disabled { opacity: .55; }
 #options label { display: flex; align-items: center; justify-content: space-between; }
 #options .check { justify-content: flex-start; gap: 8px; }
 #options select { width: 130px; padding: 6px 8px; }
-main { display: flex; flex-direction: column; min-width: 0; }
+main { position: relative; display: flex; flex-direction: column; min-width: 0; }
 #message { max-height: 30vh; margin: 0; padding: 10px 16px; overflow-y: auto; border-bottom: 1px solid var(--line); background: var(--panel); white-space: pre-line; }
 #message.error { color: var(--error); }
 #announcer { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 #empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }
-iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+iframe { flex: 1; width: 100%; border: 0; }
+#preparing {
+  position: absolute; inset: 0; z-index: 1; width: max-content; height: max-content; margin: auto; padding: 8px 16px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; visibility: hidden;
+}
+/* The delay keeps quick changes from flickering. */
+main[aria-busy=true] iframe { opacity: .35; transition: opacity .2s .3s; }
+main[aria-busy=true] #preparing { visibility: visible; transition: visibility 0s .3s; }
 body.dragging main { outline: 2px dashed var(--accent); outline-offset: -10px; }
 /* The preview would swallow files dropped on it. A drag always starts with the app in the background. */
 body.dragging iframe, body.inactive iframe { pointer-events: none; }
