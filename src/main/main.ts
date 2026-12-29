@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import type { Api, Destination, RenderOptions, Result } from "../api";
-import { renderFile, type Renderers } from "../core/convert";
+import { renderFile, type RenderedFile, type Renderers } from "../core/convert";
 import { MARKDOWN_EXTENSIONS } from "../core/markdown-files";
 import { isFileLink, restoreLinks, type Output } from "../core/links";
 import { pagesOfPlaces } from "../core/places";
@@ -10,7 +10,7 @@ import { pdfName, planNames, replaceFile, writeWithoutOverwriting } from "../cor
 import { isDocumentUrl, publishDocument, registerDocumentScheme, serveDocuments } from "./documents";
 import { createDownloader } from "./download";
 import { draw, findHardToRead } from "./drawing";
-import { printToPdf } from "./pdf";
+import { printToPdf, type PrintedPdf } from "./pdf";
 
 type Handlers = { [K in Exclude<keyof Api, "droppedPath" | "onActiveChange">]: Api[K] };
 
@@ -68,14 +68,30 @@ function rememberPlaces(key: string, pdf: Buffer): Map<string, number> {
   return places;
 }
 
+/**
+ * The pages for the table of contents are only known once the document is printed, so it is printed
+ * again with them. An image that only loads the second time may move the text, so that is checked.
+ */
+async function print({ document, withPages }: RenderedFile, options: RenderOptions): Promise<PrintedPdf> {
+  let pdf = await printToPdf(document, options);
+  let printed = document;
+  for (let tries = 0; withPages && tries < 2; tries++) {
+    const numbered = withPages(pagesOfPlaces(pdf.data));
+    if (numbered === printed) break;
+    pdf = await printToPdf(numbered, options);
+    printed = numbered;
+  }
+  return pdf;
+}
+
 /** The page of each section of a document, which is only known once it is printed. */
 async function findPlaces(source: string, options: RenderOptions, output: Output): Promise<Map<string, number>> {
   try {
     const key = await placesKey(source, options);
     const known = remembered.get(key);
     if (known) return known;
-    const { document } = await renderFile(source, options, renderers, output);
-    return rememberPlaces(key, (await printToPdf(document, options)).data);
+    const rendered = await renderFile(source, options, renderers, output);
+    return rememberPlaces(key, (await print(rendered, options)).data);
   } catch {
     // The link still opens the PDF. Its own conversion tells what is wrong.
     return new Map();
@@ -128,8 +144,9 @@ function createHandlers(window: BrowserWindow): Handlers {
             ? { dir: destination.path, pdfs: destination.names }
             : { dir: path.dirname(destination.path), pdfs: {} };
         const key = await placesKey(source, options);
-        const { document, warnings, linkMarker, linked } = await renderFile(source, options, renderers, target);
-        const pdf = await printToPdf(document, options);
+        const rendered = await renderFile(source, options, renderers, target);
+        const { warnings, linkMarker, linked } = rendered;
+        const pdf = await print(rendered, options);
         if (Object.keys(target.pdfs).length > 1) rememberPlaces(key, pdf.data);
         const places = new Map<string, Map<string, number>>();
         for (const [other, address] of linked) places.set(address, await findPlaces(other, options, target));

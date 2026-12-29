@@ -617,6 +617,98 @@ test("finds the sections of a linked document again in each batch", async ({ app
   }
 });
 
+test("prints page numbers and contents that lead to the right page", async ({ app, page, dir }) => {
+  // Enough sections for the contents to take more than one page, and for numbers of one and two digits.
+  const sections = Array.from({ length: 60 }, (_, i) => `## Section ${i}\n\n${"Some text.\n\n".repeat(i % 7 === 0 ? 40 : 3)}`);
+  const source = write(dir, "a.md", `# Title\n\nIntro\n\n${sections.join("")}`);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const preview = page.frameLocator("#preview");
+  await expect(preview.getByRole("heading", { name: "Title" })).toBeVisible();
+  await expect(preview.locator("nav")).toHaveCount(0);
+  await page.getByLabel("Page numbers").check();
+  await page.getByLabel("Table of contents").check();
+  await expect(preview.getByRole("link", { name: "Section 59" })).toBeAttached();
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.locator("li")).toContainText("Saved as a.pdf");
+
+  const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
+  const texts: string[] = [];
+  const targets: number[] = [];
+  for (let number = 1; number <= document.numPages; number++) {
+    const sheet = await document.getPage(number);
+    texts.push((await sheet.getTextContent()).items.map((item) => ("str" in item ? item.str : "")).join(" ").replace(/\s+/g, " "));
+    for (const { dest } of await sheet.getAnnotations()) {
+      if (!dest) continue;
+      const [ref] = (await document.getDestination(dest))!;
+      targets.push((await document.getPageIndex(ref)) + 1);
+    }
+  }
+  expect(document.numPages).toBeGreaterThan(12);
+  texts.forEach((text, index) => expect(text).toContain(`${index + 1} / ${document.numPages}`));
+  const listed = [...texts.slice(0, 3).join(" ").matchAll(/Section (\d+) (\d+)(?= |$)/g)].map((match) => match.slice(1).map(Number));
+  expect(listed.map(([section]) => section)).toEqual(sections.map((_, index) => index));
+  expect(listed.map(([, number]) => number)).toEqual(targets);
+  for (const [section, number] of listed) expect(texts[number! - 1]).toMatch(new RegExp(`Section ${section} Some`));
+});
+
+test("keeps contents with formulas readable, and links from other documents right", async ({ app, page, dir }) => {
+  const wide = (count: number) => `$\\sqrt{${Array.from({ length: count }, () => "ab").join("+")}}$`;
+  const formulas = write(dir, "formulas.md", `# T\n\n## A\n\n### B\n\n#### ${wide(16)}\n\n## endobj\n\n## Last`);
+  const sections = Array.from({ length: 60 }, (_, i) => `## $$x_{${i}}$$\n\n${"Text.\n\n".repeat(i % 5)}`);
+  const other = write(dir, "other.md", `# T\n\n${sections.join("")}`);
+  const links = Array.from(sections, (_, i) => `[l](other.md#x_${i})`);
+  const first = write(dir, "first.md", links.join("\n\n"));
+  const out = path.join(dir, "out");
+  mkdirSync(out);
+  await answerDialogs(app, [[first, other, formulas], [out]]);
+  await page.getByLabel("Table of contents").check();
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await page.getByRole("button", { name: "Convert 3 files to PDF" }).click();
+  await expect(page.locator("li", { hasText: "formulas.md" })).toContainText("Saved as formulas.pdf");
+
+  const open = (name: string) => getDocument({ data: new Uint8Array(readFileSync(path.join(out, name))), verbosity: 0 }).promise;
+  const items = (await (await (await open("formulas.pdf")).getPage(1)).getTextContent()).items as { str: string; height: number }[];
+  const letters = items.filter((item) => /^[ab]+$/.test(item.str)).map((item) => item.height);
+  expect(letters.length).toBeGreaterThan(30);
+  // The limit under which the app warns: 0.6 times the size of formulas.
+  expect(Math.min(...letters)).toBeGreaterThan(8);
+  expect(items.map((item) => item.str).join(" ").replace(/\s+/g, " ")).toMatch(/endobj 1 Last 1/);
+
+  const target = await open("other.pdf");
+  const written = (await readPdf(path.join(out, "first.pdf"))).pages.flatMap((sheet) => sheet.annotations.map((link) => link.unsafeUrl));
+  expect(written).toHaveLength(sections.length);
+  for (const address of written) {
+    const [, number, name] = /#page=(\d+)&nameddest=(.+)$/.exec(address)!;
+    const [ref] = (await target.getDestination(name!))!;
+    expect(address).toContain(`#page=${(await target.getPageIndex(ref)) + 1}&`);
+    expect(Number(number)).toBeGreaterThan(0);
+  }
+});
+
+test("page numbers leave the preview where it is", async ({ app, page, dir }) => {
+  await answerDialogs(app, [[write(dir, "a.md", "# A\n\n# B")]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const preview = page.locator("#preview");
+  await expect(preview).toHaveAttribute("src", /mdpdf/);
+  const address = await preview.getAttribute("src");
+  await page.getByLabel("Page numbers").check();
+  await page.waitForTimeout(500);
+  expect(await preview.getAttribute("src")).toBe(address);
+});
+
+test("remembers the options for page numbers and contents", async ({ page }) => {
+  for (const name of ["Page numbers", "Table of contents"]) await expect(page.getByLabel(name)).not.toBeChecked();
+  await expect(page.getByLabel("Load online images")).toBeChecked();
+  await page.getByLabel("Page numbers").check();
+  await page.getByLabel("Load online images").uncheck();
+  await page.reload();
+  await expect(page.getByLabel("Page numbers")).toBeChecked();
+  await expect(page.getByLabel("Table of contents")).not.toBeChecked();
+  await expect(page.getByLabel("Load online images")).not.toBeChecked();
+});
+
 test("judges the size of formulas on the chosen page", async ({ app, page, dir }) => {
   const sum = Array.from({ length: 29 }, () => "abc").join("+");
   const source = write(dir, "a.md", `$$\n\\sqrt{${sum}}\n$$`);

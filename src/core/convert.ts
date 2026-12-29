@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { RenderOptions } from "../api";
-import { buildDocument, escapeHtml } from "./document";
+import { addContents, headingIds, type Places } from "./contents";
+import { buildDocument, escapeHtml, PAGE_NUMBERS_CSS } from "./document";
 import { createImageResolver } from "./images";
-import { createLinkResolver, type Output } from "./links";
+import { createLinkResolver, encodeSpaces, type Output } from "./links";
 import type { Drawing, Insert } from "./inserts";
 import { renderMarkdown } from "./markdown";
 import { decodeSource, stripFrontMatter } from "./source";
@@ -21,6 +22,8 @@ export interface Renderers {
 
 export interface RenderedFile {
   document: string;
+  /** Writes the page of each section in the table of contents, when there is one. */
+  withPages?: ((places: Places) => string) | undefined;
   warnings: string[];
   /** What the address of links to files starts with. See `restoreLinks`. */
   linkMarker: string;
@@ -57,8 +60,7 @@ async function embed(
 
 /** Chromium only names the places in a PDF that something links to, and other PDFs need those names. */
 function linkHeadings(html: string): string {
-  const ids = [...html.matchAll(/<h[1-6][^>]* id="([^"]*)"/g)].map((heading) => heading[1]);
-  return ids.map((id) => `<a hidden href="#${id}"></a>`).join("");
+  return headingIds(html).map((id) => `<a hidden href="#${encodeSpaces(id)}"></a>`).join("");
 }
 
 /** Reads a Markdown file and returns a self-contained HTML document. */
@@ -103,7 +105,12 @@ export async function renderFile(
 
   const mathCss = inserts.items.some(({ kind }) => kind === "formula") ? await renderers.mathCss() : "";
   const anchors = output && Object.keys(output.pdfs).length ? linkHeadings(html) : "";
-  const document = buildDocument(title ?? path.parse(file).name, inserts.fill(html, contents) + anchors, mathCss);
+  const css = mathCss + (options.pageNumbers ? PAGE_NUMBERS_CSS : "");
+  const build = (body: string) =>
+    buildDocument(title ?? path.parse(file).name, inserts.fill(body, contents) + anchors, css);
+  const listSections = options.contents ? addContents(html, inserts) : undefined;
+  const withPages = listSections && ((places: Places) => build(listSections(places)));
+  const document = withPages?.(new Map()) ?? build(html);
   if (drawings.some((drawing) => "shrinks" in drawing && drawing.shrinks)) {
     const widths = PAGE_WIDTHS[options.pageSize];
     const hard = await renderers.findHardToRead(document, options.landscape ? widths.landscape : widths.portrait);
@@ -113,5 +120,5 @@ export async function renderFile(
       warnings.add(`Formula too wide to be printed at a readable size${where}: ${inserts.items[index]!.source.trim()}`);
     }
   }
-  return { document, warnings: [...warnings], linkMarker: links.marker, linked: links.linked };
+  return { document, withPages, warnings: [...warnings], linkMarker: links.marker, linked: links.linked };
 }

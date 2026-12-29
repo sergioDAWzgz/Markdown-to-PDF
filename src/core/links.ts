@@ -35,10 +35,19 @@ function placeAddress(name: string): string {
   return `#nameddest=${encode(name)}`;
 }
 
-/** The name that Chromium gives in a PDF to the place that a fragment points to. */
+/** Browsers drop the spaces at the end of an address, and any line break. */
+export function encodeSpaces(id: string): string {
+  return id.replace(/\s/g, (space) => encodeURIComponent(space));
+}
+
+/** The name that Chromium gives in a PDF to the element with that id. */
+export function placeName(id: string): string {
+  return new URL(`#${encodeSpaces(id)}`, "https://a").hash.slice(1);
+}
+
 function placeInPdf(fragment: string): string {
   try {
-    return fragment && placeAddress(new URL(`#${decodeURIComponent(fragment.slice(1))}`, "https://a").hash.slice(1));
+    return fragment && placeAddress(placeName(decodeURIComponent(fragment.slice(1))));
   } catch {
     return ""; // The link still opens the PDF.
   }

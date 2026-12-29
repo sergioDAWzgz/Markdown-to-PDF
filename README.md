@@ -10,9 +10,13 @@ Desktop app that converts Markdown files to PDF. Built with Electron and TypeScr
   converted together, they lead to the same section of the other PDF.
 - PDFs keep links, a heading outline, and selectable text.
 - A4 or Letter, portrait or landscape.
+- Optional page numbers, and a table of contents with the page of each section.
 
 If your text has dollar signs that are taken for formulas, turn off **Read $…$ as formulas**. Formulas between
 `` $` `` and `` `$ ``, and `math` code blocks, still work.
+
+The table of contents goes before the first section and lists three levels of headings. When the document starts with
+its only main heading, that is the title, and it is not listed. A document with fewer than two sections gets no table.
 
 A formula or diagram with an error is shown as text, with a warning. Formulas wider than the page continue on the
 next line or shrink, with a warning when they become hard to read. The installer is not digitally signed,

@@ -3,13 +3,21 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderFile, type Renderers } from "../../src/core/convert";
+import type { RenderOptions } from "../../src/api";
 import type { Output } from "../../src/core/links";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), "md2pdf-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const OPTIONS = { onlineImages: true, dollarFormulas: true, pageSize: "A4", landscape: false } as const;
+const OPTIONS: RenderOptions = {
+  onlineImages: true,
+  dollarFormulas: true,
+  pageSize: "A4",
+  landscape: false,
+  pageNumbers: false,
+  contents: false,
+};
 const FENCE = "```";
 
 function setup(source: string, renderers: Partial<Renderers> = {}) {
@@ -22,7 +30,7 @@ function setup(source: string, renderers: Partial<Renderers> = {}) {
     download: vi.fn<Renderers["download"]>(async () => undefined),
     ...renderers,
   };
-  return { all, run: (output?: Output) => renderFile(file, OPTIONS, all, output) };
+  return { all, run: (output?: Output, options?: Partial<RenderOptions>) => renderFile(file, { ...OPTIONS, ...options }, all, output) };
 }
 
 describe("renderFile", () => {
@@ -104,6 +112,99 @@ describe("renderFile", () => {
     const { run } = setup("# Uno");
     expect((await run()).document).not.toContain(anchor);
     expect((await run({ dir, pdfs: { x: "x.pdf" } })).document).toContain(anchor);
+  });
+
+  it("numbers the pages only when asked", async () => {
+    const { run } = setup("# Uno");
+    expect((await run()).document).not.toContain("counter(page)");
+    expect((await run(undefined, { pageNumbers: true })).document).toContain("counter(page)");
+  });
+
+  describe("contents", () => {
+    /** Each line as "level title number", and what comes right after the contents. */
+    async function contents(source: string, pages: Record<string, number> = {}, renderers?: Partial<Renderers>) {
+      const { withPages, document } = await setup(source, renderers).run(undefined, { contents: true });
+      const html = withPages?.(new Map(Object.entries(pages))) ?? document;
+      const [, before, list, after] = /<body>([^]*?)<nav class="contents">([^]*?)<\/nav>([^]*)<\/body>/.exec(html) ?? [];
+      const lines = [...(list ?? "").matchAll(/<li class="level-(\d)"><a href="([^"]*)"><span class="text">([^]*?)<\/span><span class="leader"><\/span><span class="page">(\d*)(?:&nbsp;)?<\/span><\/a><\/li>/g)];
+      return { before, after, hrefs: lines.map((line) => line[2]), lines: lines.map(([, level, , text, page]) => `${level} ${text} ${page}`.trim()) };
+    }
+
+    it("lists the sections before the first one, without the title", async () => {
+      const { before, after, lines, hrefs } = await contents("# Title\n\nIntro\n\n## Año 1\n\n### B\n\n#### C\n\n##### D\n\n## Año 1", { "a%C3%B1o-1": 2, b: 3, "a%C3%B1o-1-1": 12 });
+      expect(lines).toEqual(["0 Año 1 2", "1 B 3", "2 C", "0 Año 1 12"]);
+      expect(hrefs).toEqual(["#año-1", "#b", "#c", "#año-1-1"]);
+      expect(before).toMatch(/<p>Intro<\/p>\s*$/);
+      expect(after).toMatch(/^<h2 id="año-1">/);
+    });
+
+    it("starts the document when it has several main headings", async () => {
+      const { before, lines } = await contents("# One\n\n# Two\n\n## Three");
+      expect(before).toBe("");
+      expect(lines).toEqual(["0 One", "0 Two", "1 Three"]);
+    });
+
+    it("is left out when there is nothing to choose from, and unless asked", async () => {
+      expect((await contents("# Title\n\n## Only")).before).toBeUndefined();
+      expect((await contents("Text")).before).toBeUndefined();
+      const { document, withPages } = await setup("# A\n\n# B").run();
+      expect(document).not.toContain("<nav");
+      expect(withPages).toBeUndefined();
+    });
+
+    it("goes around whatever holds the first section", async () => {
+      const { before, after } = await contents('<div align="center">\n\n# T\n\n<br>\n\n</div>\n\n<div>\n\n<img src="data:image/gif;base64,AA==">\n\n## A\n\n</div>\n\n## B');
+      expect(before).toMatch(/<\/div>\s*$/);
+      expect(after).toMatch(/^<div>/);
+    });
+
+    it("keeps the look of a heading, but not its links, images, notes or ids", async () => {
+      const source = '## `a<b>` *x* [link](https://a.co) ![i](data:image/gif;base64,AA==) $y$ note[^1]\n\n## <b id="z">Z</b>\n\n## ![only](data:image/gif;base64,AA==)\n\n[^1]: Note';
+      const { lines, after } = await contents(source);
+      expect(lines).toEqual(["0 <code>a&lt;b&gt;</code> <em>x</em> link  <i>drawn</i> note", "0 <b>Z</b>"]);
+      expect(after!.match(/id="z"/g)).toHaveLength(1);
+    });
+
+    it("stays at the top level after elements that are never closed", async () => {
+      const { before, after } = await contents("# T\n\nsome<wbr>name\n\n- a\n- b\n\n## A\n\n## B");
+      expect(before).toMatch(/<\/ul>\s*$/);
+      expect(after).toMatch(/^<h2 id="a">/);
+    });
+
+    it("closes the formatting of a heading that is cut", async () => {
+      const { lines } = await contents("## <b>Intro <h2>x</h2></b>\n\n## B");
+      expect(lines).toEqual(["0 <b>Intro x</b>", "0 B"]);
+    });
+
+    it("gives sections that repeat an id their own page", async () => {
+      const { lines, hrefs, after } = await contents('<h2 id="x">One</h2>\n\n<h2 id="x">Two</h2>', { x: 1, two: 4 });
+      expect(lines).toEqual(["0 One 1", "0 Two 4"]);
+      expect(hrefs).toEqual(["#x", "#two"]);
+      expect(after).toContain('<h2 id="two">Two</h2>');
+    });
+
+    it("tells ids from the text of other attributes", async () => {
+      const { lines, hrefs } = await contents('<h2 title=" id=">One</h2>\n\n## B', { b: 2 });
+      expect(lines).toEqual(["0 One", "0 B 2"]);
+      expect(hrefs).toEqual(["#one", "#b"]);
+    });
+
+    it("skips headings that only have a diagram", async () => {
+      const { lines } = await contents(`<h2>\n\n${FENCE}mermaid\ngraph LR; A-->B\n${FENCE}\n\n</h2>\n\n## B\n\n## C`);
+      expect(lines).toEqual(["0 B", "0 C"]);
+    });
+
+    it("finds the page of ids that end in a space", async () => {
+      const { lines, hrefs } = await contents('<h2 id="a ">X</h2>\n\n## Y', { "a%20": 7 });
+      expect(hrefs[0]).toBe("#a%20");
+      expect(lines[0]).toBe("0 X 7");
+    });
+
+    it("finds the page of ids that need escaping", async () => {
+      const { lines, hrefs } = await contents('<h2 id="a&amp;b &quot;c">X</h2>\n\n## Y', { "a&b%20%22c": 7 });
+      expect(hrefs[0]).toBe("#a&amp;b%20&quot;c");
+      expect(lines[0]).toBe("0 X 7");
+    });
   });
 
   it("checks the size of formulas with the images in place", async () => {
