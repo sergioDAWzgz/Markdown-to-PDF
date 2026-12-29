@@ -15,7 +15,7 @@ export function pagesOfPlaces(pdf: Buffer): Map<string, number> {
     if (!(id > 0 && id < Number(header[1]))) return "";
     // Every entry takes 20 bytes, and starts with the position of the object.
     const start = Number(pdf.toString("latin1", entries + id * 20, entries + id * 20 + 10));
-    const close = pdf.indexOf("endobj", start);
+    const close = pdf.indexOf("\nendobj", start); // A place may have that name.
     return close === -1 ? "" : pdf.toString("latin1", start, close);
   };
   const reference = (text: string, name: string) => Number(new RegExp(`/${name} (\\d+) 0 R`).exec(text)?.[1] ?? 0);

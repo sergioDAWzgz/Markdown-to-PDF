@@ -50,6 +50,21 @@ td .fit, th .fit { min-width: 20em; }
 .cell-fit .fit { min-width: 0; }
 .room { display: block; height: 0; overflow: hidden; }
 .room i { display: inline-block; width: 1em; }
+.contents { margin: 0 0 2em; }
+.contents ul { margin: 0; padding: 0; list-style: none; }
+.contents li { break-inside: avoid; }
+.contents .level-0 { margin-top: .4em; font-weight: 600; }
+.contents .level-1 { margin-left: 1.5em; } .contents .level-2 { margin-left: 3em; }
+.contents a { display: flex; align-items: last baseline; color: inherit; }
+.contents .text { min-width: 0; }
+/* A formula that shrinks takes the width it is given, and none when it is not given any. */
+.contents .text:has(.fit) { flex: 1; }
+.contents .katex-display { margin: 0; }
+.contents .leader { flex: 1; min-width: 1em; margin: 0 .4em; border-bottom: 1px dotted #59636e; }
+.contents .text:has(.fit) + .leader { flex: none; }
+/* As wide for any number, so that writing it does not move the text. */
+.contents .page { flex: none; width: 2.3em; text-align: right; font-weight: 400; white-space: nowrap; }
+@media screen { .contents .leader, .contents .page { visibility: hidden; } }
 .diagram { display: block; width: auto; height: auto; max-height: 100vh; margin: 0 auto 1em; }
 .hljs-comment, .hljs-quote { color: #59636e; }
 .hljs-keyword, .hljs-type, .hljs-template-tag, .hljs-doctag { color: #cf222e; }
@@ -62,8 +77,16 @@ td .fit, th .fit { min-width: 20em; }
 .hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: 600; }
 `;
 
+export const PAGE_NUMBERS_CSS = `
+@page { @bottom-center { content: counter(page) " / " counter(pages); color: #59636e; font: 9pt "Segoe UI", system-ui, sans-serif; } }
+`;
+
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+export function unescapeHtml(text: string): string {
+  return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 }
 
 export function buildDocument(title: string, body: string, extraCss = ""): string {

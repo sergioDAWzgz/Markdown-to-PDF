@@ -4,6 +4,7 @@ import MarkdownIt, { type Env, type Token } from "markdown-it";
 import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import sanitizeHtml from "sanitize-html";
+import { unescapeHtml } from "./document";
 import type { ResolveImage } from "./images";
 import { Inserts, type Insert } from "./inserts";
 import { resolveWebLink, type ResolveLink } from "./links";
@@ -180,39 +181,40 @@ function slugify(text: string): string {
     .replace(/\s/g, "-");
 }
 
+// Only whole attributes count, because their text may look like an id.
+const OWN_ID = /^((?: [\w-]+(?:="[^"]*")?)*?) id="([^"]*)"/;
+
 /** Gives every heading, from Markdown or raw HTML, a unique id. Expects sanitized, well-formed HTML. */
 function identifyHeadings(html: string, inserts: Inserts): Pick<RenderedMarkdown, "html" | "title"> {
-  const used = new Set([...html.matchAll(/ id="([^"]*)"/g)].map((match) => match[1]));
+  const used = new Map<string, number>();
+  for (const { 1: id, index } of html.matchAll(/ id="([^"]*)"/g)) {
+    if (!used.has(id!)) used.set(id!, index);
+  }
   const copies = new Map<string, number>();
   let title: string | undefined;
 
   const identified = html.replace(
     /<(h[1-6])((?: [^>]*)?)>([\s\S]*?)<\/\1>/g,
-    (heading, tag: string, attributes: string, content: string) => {
+    (heading, tag: string, attributes: string, content: string, start: number) => {
       const text = inserts.toSources(plainText(content));
       title ??= text || undefined;
-      if (/ id="/.test(attributes)) return heading;
+      const own = OWN_ID.exec(attributes);
+      // Links lead to the first element with an id, so a repeated one is of no use.
+      if (own && used.get(own[2]!) === start + 1 + tag.length + own[1]!.length) return heading;
       const base = slugify(text) || "section";
       let copy = copies.get(base) ?? 0;
       let slug = copy === 0 ? base : `${base}-${copy}`;
       while (used.has(slug)) slug = `${base}-${++copy}`;
       copies.set(base, copy + 1);
-      used.add(slug);
-      return `<${tag}${attributes} id="${slug}">${content}</${tag}>`;
+      used.set(slug, start);
+      return `<${tag}${own ? own[1]! + attributes.slice(own[0].length) : attributes} id="${slug}">${content}</${tag}>`;
     },
   );
   return { html: identified, title };
 }
 
 function plainText(html: string): string {
-  return html
-    .replace(/<[^>]*>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .trim();
+  return unescapeHtml(html.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
 }
 
 // Roughly how many characters fit across an A4 page, and what each cell's padding takes away.

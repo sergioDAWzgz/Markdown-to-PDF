@@ -5,6 +5,10 @@ export interface RenderOptions {
   dollarFormulas: boolean;
   pageSize: "A4" | "Letter";
   landscape: boolean;
+  /** Whether each page of the PDF has its number. */
+  pageNumbers: boolean;
+  /** Whether the document gets a table of contents. */
+  contents: boolean;
 }
 
 export type Destination =

@@ -39,6 +39,10 @@ export class Inserts {
     return text.replace(this.#placeholder, (_, index: string) => this.items[Number(index)]!.source);
   }
 
+  withoutDiagrams(html: string): string {
+    return html.replace(this.#placeholder, (match, index: string) => (this.items[Number(index)]!.kind === "diagram" ? "" : match));
+  }
+
   /**
    * Puts the drawings in sanitized HTML. A placeholder can end up inside an attribute, where a
    * drawing would let the document add attributes of its own, so there it becomes escaped text.

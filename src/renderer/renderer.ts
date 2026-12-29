@@ -31,6 +31,8 @@ const pageSize = element<HTMLSelectElement>("page-size");
 const orientation = element<HTMLSelectElement>("orientation");
 const onlineImages = element<HTMLInputElement>("online-images");
 const dollarFormulas = element<HTMLInputElement>("dollar-formulas");
+const pageNumbers = element<HTMLInputElement>("page-numbers");
+const contents = element<HTMLInputElement>("contents");
 
 const entries: Entry[] = [];
 let selected: Entry | undefined;
@@ -64,6 +66,8 @@ function currentOptions(): RenderOptions {
     landscape: orientation.value === "landscape",
     onlineImages: onlineImages.checked,
     dollarFormulas: dollarFormulas.checked,
+    pageNumbers: pageNumbers.checked,
+    contents: contents.checked,
   };
 }
 
@@ -213,11 +217,13 @@ element<HTMLFormElement>("options").addEventListener("submit", (event) => {
   void convertAll();
 });
 
-for (const [key, checkbox] of Object.entries({ onlineImages, dollarFormulas })) {
-  checkbox.checked = localStorage.getItem(key) !== "false";
+for (const [key, checkbox] of Object.entries({ onlineImages, dollarFormulas, pageNumbers, contents })) {
+  const saved = localStorage.getItem(key);
+  if (saved !== null) checkbox.checked = saved === "true";
   checkbox.addEventListener("change", () => localStorage.setItem(key, String(checkbox.checked)));
 }
-for (const option of [pageSize, orientation, onlineImages, dollarFormulas]) {
+// The preview has no pages, so their numbers do not change it.
+for (const option of [pageSize, orientation, onlineImages, dollarFormulas, contents]) {
   option.addEventListener("change", () => {
     if (selected) void select(selected);
   });
