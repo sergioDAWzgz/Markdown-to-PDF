@@ -40,6 +40,8 @@ main { position: relative; display: flex; flex-direction: column; min-width: 0; 
 #announcer { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 #empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }
 iframe { flex: 1; width: 100%; border: 0; }
+/* Without a layout, the next preview could stay blank. */
+iframe[hidden] { display: block !important; position: absolute; inset: 0; height: 100%; visibility: hidden; }
 #preparing {
   position: absolute; inset: 0; z-index: 1; width: max-content; height: max-content; margin: auto; padding: 8px 16px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px; visibility: hidden;

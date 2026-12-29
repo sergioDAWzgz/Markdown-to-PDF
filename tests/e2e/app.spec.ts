@@ -786,6 +786,110 @@ test("shows the text of a document whose images never arrive", async ({ app, pag
   });
 });
 
+/** Makes conversions wait 2 seconds for their images, instead of 30. */
+async function shortenWait(app: ElectronApplication): Promise<void> {
+  await app.evaluate(() => {
+    const original = globalThis.setTimeout;
+    globalThis.setTimeout = ((work: () => void, ms?: number, ...rest: unknown[]) =>
+      original(work, ms === 30_000 ? 2000 : ms, ...rest)) as typeof setTimeout;
+  });
+}
+
+test("asks again for an image that was only waiting for its turn", async ({ app, page, dir }) => {
+  await withEndlessImage(async (address) => {
+    const images = Array.from({ length: 7 }, (_, i) => `![x](${address}?${i})`);
+    const files = [write(dir, "a.md", images.join(" ")), write(dir, "b.md", `${images[0]} ${images[6]}`)];
+    const out = path.join(dir, "out");
+    mkdirSync(out);
+    await answerDialogs(app, [files, [out]]);
+    await shortenWait(app);
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect(page.getByRole("status")).toContainText(`Image left out of the preview, because it takes too long to download: ${address}?6`);
+    const asked = await app.evaluateHandle(({ session }) => {
+      const asked: string[] = [];
+      session.defaultSession.webRequest.onSendHeaders(({ url }) => void asked.push(new URL(url).search));
+      return asked;
+    });
+    await page.getByRole("button", { name: "Convert 2 files to PDF" }).click();
+    await expect(page.getByText("Saved as b.pdf · 2 warnings")).toBeVisible();
+    const all = await asked.jsonValue();
+    expect(all.filter((search) => search === "?0")).toHaveLength(1);
+    expect(all.filter((search) => search === "?6")).toHaveLength(2);
+  });
+});
+
+test("shows the preview after an error, even when the app is busy", async ({ app, page, dir }) => {
+  const file = write(dir, "a.md", "Before");
+  await answerDialogs(app, [[file], [file], [file]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(shown(page).getByText("Before")).toBeVisible();
+  rmSync(file);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(page.getByRole("status")).toHaveText("The file or folder no longer exists.");
+  await expect(page.locator("#preview")).toBeHidden();
+  write(dir, "a.md", "Now it exists");
+  await page.evaluate(() => {
+    new MutationObserver(() => {
+      const end = performance.now() + 500;
+      while (performance.now() < end);
+    }).observe(document.getElementById("preview")!, { attributeFilter: ["src"] });
+  });
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(shown(page).getByText("Now it exists")).toBeVisible();
+});
+
+test("converts without the images that never arrive, and waits for them only once", async ({ app, page, dir }) => {
+  await withEndlessImage(async (address) => {
+    // The contents are printed twice, and the links between both files make each one be printed for the other.
+    const images = Array.from({ length: 6 }, (_, i) => `![x](${address}?${i})`).join(" ");
+    const document = (name: string, other: string) => `# ${name}\n\n## One\n\n[other](${other}.md#two) ${images}\n\n## Two\n\nEnd of ${name}`;
+    const files = [["first", "second"], ["second", "first"]].map(([name, other]) => write(dir, `${name}.md`, document(name!, other!)));
+    const out = path.join(dir, "out");
+    mkdirSync(out);
+    await page.getByLabel("Table of contents").check();
+    await answerDialogs(app, [files, [out]]);
+    await shortenWait(app);
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect(shown(page).getByText("End of first")).toBeAttached();
+    const start = Date.now();
+    await page.getByRole("button", { name: "Convert 2 files to PDF" }).click();
+    await expect(page.getByText("Saved as first.pdf · 6 warnings")).toBeVisible();
+    await expect(page.getByText("Saved as second.pdf · 6 warnings")).toBeVisible();
+    // Six prints that waited 2 seconds each would take longer.
+    expect(Date.now() - start).toBeGreaterThan(1900);
+    expect(Date.now() - start).toBeLessThan(10_000);
+    await expect(page.getByRole("status")).toContainText(`In the saved PDF: Image could not be downloaded: ${address}?0`);
+    for (const name of ["first", "second"]) expect((await readPdf(path.join(out, `${name}.pdf`))).text).toContain(`End of ${name}`);
+  });
+});
+
+test("keeps the place in the document when an option changes", async ({ app, page, dir }) => {
+  const paragraphs = Array.from({ length: 200 }, (_, i) => `Paragraph ${i}`).join("\n\n");
+  await answerDialogs(app, [[write(dir, "a.md", paragraphs), write(dir, "b.md", paragraphs.replaceAll("Paragraph", "Line"))]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  const container = page.frameLocator("#preview").locator("#container");
+  const top = () => container.evaluate((element) => element.scrollTop);
+  await expect(shown(page).getByText("Paragraph 0", { exact: true })).toBeVisible();
+  const start = await top();
+  await container.evaluate((element) => (element.scrollTop = element.scrollHeight / 2));
+  const middle = await top();
+  expect(middle).toBeGreaterThan(1000);
+  await expect(shown(page).getByText("Paragraph 100", { exact: true })).toBeInViewport();
+
+  // The same pages: exactly the same place.
+  await page.getByLabel("Page numbers").check();
+  await expect(shown(page).getByText(/^\d+ \/ \d+$/).first()).toBeAttached();
+  expect(Math.abs((await top()) - middle)).toBeLessThan(3);
+  // The text moves to other pages, but what was in view is still near.
+  await page.getByLabel("Orientation").selectOption("landscape");
+  await expect(shown(page).getByText(/^Paragraph (9\d|10\d)$/).first()).toBeInViewport();
+
+  // Another document starts at the beginning.
+  await page.locator(".file", { hasText: "b.md" }).click();
+  await expect(shown(page).getByText("Line 0", { exact: true })).toBeInViewport();
+  expect(await top()).toBe(start);
+});
+
 test("tells screen readers what the preview shows, and links only what the PDF links", async ({ app, page, dir }) => {
   const source = write(dir, "a.md", "# Main title\n\n[web link](https://example.com/) www.plain.com `https://code.example/x`\n\n| Head |\n|---|\n| Cell |");
   await answerDialogs(app, [[source]]);
