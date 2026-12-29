@@ -949,29 +949,30 @@ test("leaves room for long words in tables with many columns", async ({ app, pag
 
 test("closes the drawing page that crashes while it waits", async ({ app, page, dir }) => {
   const [first, second] = ["a", "b"].map((name) => write(dir, `${name}.md`, `| ${name} |\n|---|\n| 1 |`));
-  await app.evaluate(({ app }) => {
-    (globalThis as { drawingPages?: number }).drawingPages = 0;
+  // The second preview waits for the crash itself, because how long it takes depends on the computer.
+  const pages = await app.evaluateHandle(({ app }) => {
+    let crashed = () => {};
+    const pages = { opened: 0, crash: new Promise<void>((resolve) => (crashed = resolve)) };
     app.on("browser-window-created", (_event, { webContents }) => {
-      const state = globalThis as unknown as { drawingPages: number };
-      if (++state.drawingPages > 1) return;
+      if (++pages.opened > 1) return;
+      webContents.once("render-process-gone", crashed);
+      // A slow crash comes after the page was closed for being idle.
+      webContents.once("destroyed", crashed);
       const run = webContents.executeJavaScript.bind(webContents);
       webContents.executeJavaScript = async (...args) => {
         const result = await run(...args);
-        setTimeout(() => webContents.forcefullyCrashRenderer(), 5);
+        setTimeout(() => webContents.isDestroyed() || webContents.forcefullyCrashRenderer(), 5);
         return result;
       };
     });
+    return pages;
   });
   const options: RenderOptions = { pageSize: "A4", landscape: false, onlineImages: false, dollarFormulas: true, pageNumbers: false, contents: false, style: "standard", margins: "normal" };
-  await page.evaluate(
-    async ([first, second, options]) => {
-      await window.api.preview(first, options);
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      await window.api.preview(second, options);
-    },
-    [first!, second!, options] as const,
-  );
-  expect(await app.evaluate(() => (globalThis as unknown as { drawingPages: number }).drawingPages)).toBe(2);
+  const preview = (file: string) => page.evaluate(([file, options]) => window.api.preview(file, options), [file, options] as const);
+  await preview(first!);
+  await pages.evaluate(({ crash }) => crash);
+  await preview(second!);
+  expect(await pages.evaluate(({ opened }) => opened)).toBe(2);
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
 });
 
