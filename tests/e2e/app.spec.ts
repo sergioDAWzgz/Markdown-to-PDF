@@ -540,16 +540,28 @@ test("draws what follows after the drawing page crashes", async ({ app, page, di
   // Each formula waits for the previous one, so a crash early on leaves many still to be drawn.
   const source = write(dir, "a.md", Array.from({ length: 400 }, (_, i) => `$x_{${i}}$`).join("\n\n"));
   await answerDialogs(app, [[source]]);
-  await app.evaluate(({ app }) => {
-    app.once("browser-window-created", (_event, window) => {
-      window.webContents.once("did-finish-load", () => setTimeout(() => window.webContents.forcefullyCrashRenderer(), 50));
+  // The crash follows a formula, not a timer: a late timer would find the page closed, and its error would block the app.
+  const pages = await app.evaluateHandle(({ app }) => {
+    const pages = { opened: 0, crashed: 0 };
+    app.on("browser-window-created", (_event, { webContents }) => {
+      if (++pages.opened > 1) return;
+      webContents.once("render-process-gone", () => pages.crashed++);
+      const run = webContents.executeJavaScript.bind(webContents);
+      let calls = 0;
+      webContents.executeJavaScript = (...args) => {
+        const result = run(...args);
+        if (++calls === 20) webContents.forcefullyCrashRenderer();
+        return result;
+      };
     });
+    return pages;
   });
   await page.getByRole("button", { name: "Add files…" }).click();
   await expect
     .poll(() => page.frameLocator("#preview").locator(".katex").count(), { timeout: 20_000 })
     .toBeGreaterThan(390);
   await expect(page.getByRole("status")).toContainText("Formula not understood");
+  expect(await pages.jsonValue()).toEqual({ opened: 2, crashed: 1 });
 });
 
 test("continues long formulas in parentheses on the next line, at full size", async ({ app, page, dir }) => {
