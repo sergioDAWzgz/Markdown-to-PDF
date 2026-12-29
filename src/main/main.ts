@@ -54,9 +54,12 @@ async function save(source: string, destination: Destination, data: Uint8Array):
   return destination.path;
 }
 
-const PREVIEW_IMAGES_MS = 5000;
+const PREVIEW_IMAGES_MS = 5_000;
+const CONVERSION_IMAGES_MS = 30_000;
 const MAX_REMEMBERED_PLACES = 500;
 const remembered = new Map<string, Map<string, number>>();
+/** The images that took too long in this batch, so that its other files do not wait for them again. */
+const lateImages = new Set<string>();
 
 async function placesKey(source: string, options: RenderOptions): Promise<string> {
   const { mtimeMs, size } = await stat(source);
@@ -77,7 +80,7 @@ function rememberPlaces(key: string, pdf: Buffer): Map<string, number> {
 async function print(
   { document, withPages }: RenderedFile,
   options: RenderOptions,
-  limits?: PrintLimits,
+  limits: PrintLimits,
 ): Promise<PrintedPdf> {
   let pdf = await printToPdf(document, options, limits);
   let printed = document;
@@ -90,6 +93,10 @@ async function print(
   return pdf;
 }
 
+function printForGood(rendered: RenderedFile, options: RenderOptions): Promise<PrintedPdf> {
+  return print(rendered, options, { imagesMs: CONVERSION_IMAGES_MS, late: lateImages });
+}
+
 /** The page of each section of a document, which is only known once it is printed. */
 async function findPlaces(source: string, options: RenderOptions, output: Output): Promise<Map<string, number>> {
   try {
@@ -97,15 +104,20 @@ async function findPlaces(source: string, options: RenderOptions, output: Output
     const known = remembered.get(key);
     if (known) return known;
     const rendered = await renderFile(source, options, renderers, output);
-    return rememberPlaces(key, (await print(rendered, options)).data);
+    return rememberPlaces(key, (await printForGood(rendered, options)).data);
   } catch {
     // The link still opens the PDF. Its own conversion tells what is wrong.
     return new Map();
   }
 }
 
+function failedImage(address: string): string {
+  return `Image could not be downloaded: ${address}`;
+}
+
 function createHandlers(window: BrowserWindow): Handlers {
   let releasePreview = (): void => {};
+  let previewed: string | undefined;
   let previewing = new AbortController();
   // A preview that waits for its images would keep the app open.
   window.on("closed", () => previewing.abort());
@@ -124,17 +136,24 @@ function createHandlers(window: BrowserWindow): Handlers {
         previewing = new AbortController();
         const { signal } = previewing;
         const rendered = await renderFile(source, options, renderers);
-        const pdf = await print(rendered, options, { signal, imagesMs: PREVIEW_IMAGES_MS });
+        const pdf = await print(rendered, options, { imagesMs: PREVIEW_IMAGES_MS, late: new Set(), signal });
         signal.throwIfAborted();
         restoreLinks(pdf.data, rendered.linkMarker);
         releasePreview();
-        const { url, release } = publishPreview(pdf.data);
+        const { url, release } = publishPreview(pdf.data, source === previewed);
+        previewed = source;
         releasePreview = release;
-        return { url, warnings: [...rendered.warnings, ...pdf.warnings] };
+        const missing = pdf.failedImages.map((address) =>
+          pdf.slowImages.has(address)
+            ? `Image left out of the preview, because it takes too long to download: ${address}`
+            : failedImage(address),
+        );
+        return { url, warnings: [...rendered.warnings, ...missing] };
       }),
     async chooseDestination(sources) {
       // The images of a document may have changed since the last batch.
       remembered.clear();
+      lateImages.clear();
       const [first] = sources;
       if (first === undefined) return undefined;
       const folder = path.dirname(first);
@@ -162,13 +181,13 @@ function createHandlers(window: BrowserWindow): Handlers {
         const key = await placesKey(source, options);
         const rendered = await renderFile(source, options, renderers, target);
         const { warnings, linkMarker, linked } = rendered;
-        const pdf = await print(rendered, options);
+        const pdf = await printForGood(rendered, options);
         if (Object.keys(target.pdfs).length > 1) rememberPlaces(key, pdf.data);
         const places = new Map<string, Map<string, number>>();
         for (const [other, address] of linked) places.set(address, await findPlaces(other, options, target));
         restoreLinks(pdf.data, linkMarker, places);
         const output = await save(source, destination, pdf.data);
-        return { output, warnings: [...warnings, ...pdf.warnings] };
+        return { output, warnings: [...warnings, ...pdf.failedImages.map(failedImage)] };
       });
       conversions.add(conversion);
       try {

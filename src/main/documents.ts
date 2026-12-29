@@ -54,11 +54,17 @@ export function publishDocument(html: string, { onlineImages }: RenderOptions): 
   return { url: `${SCHEME}://document/${id}`, release: () => documents.delete(id) };
 }
 
-/** Makes a page that shows a PDF loadable by URL until `release` is called. */
-export function publishPreview(pdf: Uint8Array): { url: string; release: () => void } {
+let place = "";
+
+/**
+ * Makes a page that shows a PDF loadable by URL until `release` is called.
+ * With `keepPlace` it opens where the previous one was.
+ */
+export function publishPreview(pdf: Uint8Array, keepPlace: boolean): { url: string; release: () => void } {
   const id = randomUUID();
+  if (!keepPlace) place = id;
   previews.set(id, new Uint8Array(pdf));
-  return { url: `${SCHEME}://preview/${id}/index.html`, release: () => previews.delete(id) };
+  return { url: `${SCHEME}://preview/${id}/index.html#${place}`, release: () => previews.delete(id) };
 }
 
 export function isPreviewUrl(url: string): boolean {

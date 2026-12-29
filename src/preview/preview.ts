@@ -11,6 +11,9 @@ async function nameLinks({ div, pdfPage }: PDFPageView): Promise<void> {
   }
 }
 
+/** Previews of the same document share this key, where each one leaves which part of it is in view. */
+const placeKey = window.location.hash;
+
 async function show(): Promise<void> {
   GlobalWorkerOptions.workerSrc = "worker.js";
   const eventBus = new EventBus();
@@ -28,7 +31,12 @@ async function show(): Promise<void> {
   linkService.setViewer(viewer);
   eventBus.on("pagesinit", () => {
     viewer.currentScaleValue = SCALE;
-    container.scrollTop = 0; // Setting the scale hides the space above the first page.
+    // Setting the scale hides the space above the first page.
+    container.scrollTop = Number(sessionStorage.getItem(placeKey)) * container.scrollHeight;
+    container.addEventListener("scroll", () => {
+      // There is no height while the preview is hidden.
+      if (container.clientHeight) sessionStorage.setItem(placeKey, String(container.scrollTop / container.scrollHeight));
+    });
   });
   eventBus.on("annotationlayerrendered", ({ source }: { source: PDFPageView }) => void nameLinks(source));
   window.addEventListener("resize", () => {
