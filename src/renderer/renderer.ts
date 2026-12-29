@@ -26,6 +26,7 @@ const list = element<HTMLUListElement>("files");
 const message = element("message");
 const announcer = element("announcer");
 const empty = element("empty");
+const main = element("main");
 const preview = element<HTMLIFrameElement>("preview");
 const pageSize = element<HTMLSelectElement>("page-size");
 const orientation = element<HTMLSelectElement>("orientation");
@@ -136,11 +137,15 @@ async function select(entry: Entry | undefined): Promise<void> {
   showMessage("");
   if (!entry) {
     preview.hidden = true;
+    main.ariaBusy = "false";
     return;
   }
+  // What it shows until the new one is ready may be another file.
+  main.ariaBusy = "true";
   const result = await api.preview(entry.path, currentOptions());
   // Another file or option may have been chosen meanwhile.
   if (request !== previewRequest) return;
+  main.ariaBusy = "false";
   preview.hidden = !result.ok;
   if (result.ok) {
     preview.src = result.url;
@@ -231,8 +236,7 @@ for (const [key, select] of Object.entries({ margins, style })) {
   if ([...select.options].some((option) => option.value === saved)) select.value = saved!;
   select.addEventListener("change", () => localStorage.setItem(key, select.value));
 }
-// The preview has no pages, so their numbers do not change it.
-for (const option of [pageSize, orientation, margins, style, onlineImages, dollarFormulas, contents]) {
+for (const option of [pageSize, orientation, margins, style, onlineImages, dollarFormulas, pageNumbers, contents]) {
   option.addEventListener("change", () => {
     if (selected) void select(selected);
   });

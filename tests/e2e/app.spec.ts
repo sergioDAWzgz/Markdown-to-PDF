@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { _electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron, expect, test as base, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { RenderOptions } from "../../src/api";
 
@@ -51,6 +51,32 @@ async function answerDialogs(app: ElectronApplication, open: string[][], savePat
   }, { open, savePath });
 }
 
+/** The text on the pages of the preview. */
+function shown(page: Page): Locator {
+  return page.frameLocator("#preview").locator(".textLayer");
+}
+
+/** Returns a function that opens the last printed document as a web page, to look at what a PDF does not tell. */
+async function watchDocuments(app: ElectronApplication, dir: string): Promise<() => Promise<Page>> {
+  const last = await app.evaluateHandle(({ app, net }) => {
+    const last = { html: Promise.resolve("") };
+    app.on("web-contents-created", (_event, contents) => {
+      contents.on("did-start-navigation", ({ url }) => {
+        if (url.startsWith("mdpdf://document/")) last.html = net.fetch(url).then((response) => response.text());
+      });
+    });
+    return last;
+  });
+  return async () => {
+    const file = write(dir, "printed/document.html", await last.evaluate(({ html }) => html));
+    const opened = app.waitForEvent("window");
+    await app.evaluate(({ BrowserWindow }, file) => void new BrowserWindow({ show: false }).loadFile(file), file);
+    const document = await opened;
+    await document.waitForLoadState();
+    return document;
+  };
+}
+
 async function readPdf(file: string) {
   const document = await getDocument({ data: new Uint8Array(readFileSync(file)), verbosity: 0 }).promise;
   const pages = [];
@@ -78,11 +104,13 @@ test("previews and converts one file with images, links and outline", async ({ a
   );
   const target = path.join(dir, "out.pdf");
   await answerDialogs(app, [[source]], target);
+  const openDocument = await watchDocuments(app, dir);
 
   await page.getByRole("button", { name: "Add files…" }).click();
-  const preview = page.frameLocator("#preview");
-  await expect(preview.getByRole("heading", { name: "Informe año" })).toBeVisible();
-  await expect(preview.getByRole("img", { name: "dot" })).toHaveJSProperty("naturalWidth", 1);
+  await expect(shown(page).getByText("Informe año")).toBeVisible();
+  const document = await openDocument();
+  await expect(document.getByRole("img", { name: "dot" })).toHaveJSProperty("naturalWidth", 1);
+  await document.close();
   await expect(page.getByRole("status")).toBeHidden();
 
   await page.getByRole("button", { name: "Convert to PDF" }).click();
@@ -130,10 +158,10 @@ test("warns about images it cannot load and still converts", async ({ app, page,
   const target = path.join(dir, "a.pdf");
   await answerDialogs(app, [[source]], target);
   await page.getByRole("button", { name: "Add files…" }).click();
-  await expect(page.getByRole("status")).toHaveText("Image not found: gone.png");
+  await expect(page.getByRole("status")).toHaveText("Image not found: gone.png\nImage could not be downloaded: https://localhost:1/x.png");
   await page.getByRole("button", { name: "Convert to PDF" }).click();
   await expect(page.getByText("Saved as a.pdf · 2 warnings")).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("In the saved PDF: Image could not be downloaded: https://localhost:1/x.png");
+  await expect(page.getByRole("status")).not.toContainText("In the saved PDF");
   await expect(page.locator("[aria-live=polite]")).toHaveText("1 file saved, 1 with warnings.");
   const { text } = await readPdf(target);
   expect(text).toContain("Lost chart");
@@ -162,7 +190,7 @@ test("canceling either dialog changes nothing", async ({ app, page, dir }) => {
 });
 
 test("preview links open in the browser and keep the preview", async ({ app, page, dir }) => {
-  const source = write(dir, "a.md", "# A\n\n[Web](https://example.com/) [Mail](mailto:a@example.com) [Down](#end)\n\n## End");
+  const source = write(dir, "a.md", "# A\n\n[Web](https://example.com/) [Mail](mailto:a@example.com) [Down](#end)\n\n" + "Text.\n\n".repeat(100) + "## End");
   await answerDialogs(app, [[source]]);
   await app.evaluate(({ shell }) => {
     const state = globalThis as unknown as { opened: string[] };
@@ -172,13 +200,13 @@ test("preview links open in the browser and keep the preview", async ({ app, pag
   await page.getByRole("button", { name: "Add files…" }).click();
   const preview = page.frameLocator("#preview");
   // The preview ignores the pointer while the window is in the background, as it may be during tests.
-  await preview.getByRole("link", { name: "Down" }).dispatchEvent("click");
-  await preview.getByRole("link", { name: "Web" }).dispatchEvent("click");
-  await preview.getByRole("link", { name: "Mail" }).dispatchEvent("click");
+  for (const address of ["https://example.com/", "mailto:a@example.com", "#end"]) {
+    await preview.locator(`a[href="${address}"]`).dispatchEvent("click");
+  }
   await expect
     .poll(() => app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened))
     .toEqual(["https://example.com/", "mailto:a@example.com"]);
-  await expect(preview.getByRole("heading", { name: "End" })).toBeVisible();
+  await expect(shown(page).getByText("End")).toBeInViewport();
 });
 
 test("adds dropped Markdown files and rejects others", async ({ page, dir }) => {
@@ -202,7 +230,7 @@ test("adds dropped Markdown files and rejects others", async ({ page, dir }) => 
   await drop(write(dir, "photo.png", "x"));
   await expect(page.getByRole("status")).toContainText("Only Markdown files");
   await drop(write(dir, "notes.md", "# Notes"));
-  await expect(page.frameLocator("#preview").getByRole("heading", { name: "Notes" })).toBeVisible();
+  await expect(shown(page).getByText("Notes")).toBeVisible();
 });
 
 test("keeps every table column, the body text size and image proportions", async ({ app, page, dir }) => {
@@ -218,8 +246,10 @@ test("keeps every table column, the body text size and image proportions", async
   );
   const target = path.join(dir, "a.pdf");
   await answerDialogs(app, [[source]], target);
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
-  const box = await page.frameLocator("#preview").getByRole("img", { name: "big" }).boundingBox();
+  await expect(shown(page).getByText("Bodytext")).toBeVisible();
+  const box = await (await openDocument()).getByRole("img", { name: "big" }).boundingBox();
   expect(box!.width / box!.height).toBeCloseTo(2, 1);
   await page.getByRole("button", { name: "Convert to PDF" }).click();
   await expect(page.getByText("Saved as a.pdf")).toBeVisible();
@@ -260,7 +290,7 @@ test("accepts files dropped straight onto the preview", async ({ app, page, dir 
   const second = write(dir, "second.md", "# Second");
   await answerDialogs(app, [[first]]);
   await page.getByRole("button", { name: "Add files…" }).click();
-  await expect(page.frameLocator("#preview").getByRole("heading", { name: "First" })).toBeVisible();
+  await expect(shown(page).getByText("First")).toBeVisible();
   // Starting a drag in another program takes the focus away from the app.
   await app.evaluate(({ BrowserWindow }) => void BrowserWindow.getAllWindows()[0]!.emit("blur"));
   await expect(page.locator("body")).toHaveClass(/inactive/);
@@ -272,7 +302,7 @@ test("accepts files dropped straight onto the preview", async ({ app, page, dir 
       type, x: 700, y: 400, data: { items: [], files: [second], dragOperationsMask: 1 },
     });
   }
-  await expect(page.frameLocator("#preview").getByRole("heading", { name: "Second" })).toBeVisible();
+  await expect(shown(page).getByText("Second")).toBeVisible();
 });
 
 test("keeps keyboard focus, removes converted files and refreshes re-added ones", async ({ app, page, dir }) => {
@@ -280,7 +310,7 @@ test("keeps keyboard focus, removes converted files and refreshes re-added ones"
   const b = write(dir, "b.md", "# B");
   await answerDialogs(app, [[a], [b], [a]], path.join(dir, "a.pdf"));
   const add = page.getByRole("button", { name: "Add files…" });
-  const heading = (name: string) => page.frameLocator("#preview").getByRole("heading", { name });
+  const heading = (name: string) => shown(page).getByText(name, { exact: true });
   await add.click();
   await page.getByRole("button", { name: "Convert to PDF" }).focus();
   await page.keyboard.press("Enter");
@@ -320,23 +350,25 @@ test("draws formulas, diagrams and footnotes in the preview and the PDF", async 
   );
   const target = path.join(dir, "a.pdf");
   await answerDialogs(app, [[source]], target);
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
-  const preview = page.frameLocator("#preview");
-  const diagrams = preview.getByRole("img", { name: "Diagram" });
+  await expect(shown(page).getByText("not a diagram")).toBeVisible();
+  const printed = await openDocument();
+  const diagrams = printed.getByRole("img", { name: "Diagram" });
   await expect(diagrams).toHaveCount(2);
   for (const diagram of await diagrams.all()) {
     expect(await diagram.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(100);
   }
-  await expect(preview.getByText("not a diagram")).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Diagram not understood");
   // The formula fonts are embedded and really in use.
   await expect
     .poll(() =>
-      preview.locator(".katex").first().evaluate(() =>
+      printed.locator(".katex").first().evaluate(() =>
         [...document.fonts].some((font) => /KaTeX_Math/.test(font.family) && font.status === "loaded"),
       ),
     )
     .toBe(true);
+  await printed.close();
 
   await page.getByRole("button", { name: "Convert to PDF" }).click();
   await expect(page.getByText("Saved as a.pdf · 1 warning")).toBeVisible();
@@ -415,6 +447,7 @@ test("shrinks formulas wider than the page instead of cutting them", async ({ ap
 test("a formula that never ends does not block the app or the formulas after it", async ({ app, page, dir }) => {
   const source = write(dir, "a.md", `$\\def\\a{${"x".repeat(1000)}}${"\\a".repeat(900)}$ and $y^2$\n\n## End`);
   await answerDialogs(app, [[source]]);
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
   const start = Date.now();
   for (let i = 0; i < 10; i++) {
@@ -422,9 +455,8 @@ test("a formula that never ends does not block the app or the formulas after it"
     await page.waitForTimeout(100);
   }
   expect(Date.now() - start).toBeLessThan(2500);
-  const preview = page.frameLocator("#preview");
-  await expect(preview.getByRole("heading", { name: "End" })).toBeVisible({ timeout: 20_000 });
-  await expect(preview.locator(".katex")).toHaveCount(1);
+  await expect(shown(page).getByText("End")).toBeVisible();
+  await expect((await openDocument()).locator(".katex")).toHaveCount(1);
   await expect(page.getByRole("status")).toContainText("it took too long to draw");
 });
 
@@ -544,7 +576,7 @@ test("draws what follows after the drawing page crashes", async ({ app, page, di
   // The crash follows a formula, not a timer: a late timer would find the page closed, and its error would block the app.
   const pages = await app.evaluateHandle(({ app }) => {
     const pages = { opened: 0, crashed: 0 };
-    app.on("browser-window-created", (_event, { webContents }) => {
+    const prepare = (webContents: Electron.WebContents) => {
       if (++pages.opened > 1) return;
       webContents.once("render-process-gone", () => pages.crashed++);
       const run = webContents.executeJavaScript.bind(webContents);
@@ -554,15 +586,22 @@ test("draws what follows after the drawing page crashes", async ({ app, page, di
         if (++calls === 20) webContents.forcefullyCrashRenderer();
         return result;
       };
+    };
+    // Unlike this page, the documents to print do not come from a file.
+    app.on("browser-window-created", (_event, window) => {
+      const load = window.loadFile.bind(window);
+      window.loadFile = (...args) => {
+        prepare(window.webContents);
+        return load(...args);
+      };
     });
     return pages;
   });
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
-  await expect
-    .poll(() => page.frameLocator("#preview").locator(".katex").count(), { timeout: 20_000 })
-    .toBeGreaterThan(390);
   await expect(page.getByRole("status")).toContainText("Formula not understood");
   expect(await pages.jsonValue()).toEqual({ opened: 2, crashed: 1 });
+  expect(await (await openDocument()).locator(".katex").count()).toBeGreaterThan(390);
 });
 
 test("continues long formulas in parentheses on the next line, at full size", async ({ app, page, dir }) => {
@@ -638,11 +677,12 @@ test("prints page numbers and contents that lead to the right page", async ({ ap
   await answerDialogs(app, [[source]], target);
   await page.getByRole("button", { name: "Add files…" }).click();
   const preview = page.frameLocator("#preview");
-  await expect(preview.getByRole("heading", { name: "Title" })).toBeVisible();
-  await expect(preview.locator("nav")).toHaveCount(0);
+  await expect(shown(page).getByText("Title")).toBeVisible();
+  await expect(preview.locator('a[href="#section-9"]')).toHaveCount(0);
   await page.getByLabel("Page numbers").check();
   await page.getByLabel("Table of contents").check();
-  await expect(preview.getByRole("link", { name: "Section 59" })).toBeAttached();
+  await expect(preview.locator('a[href="#section-9"]')).toBeAttached();
+  await expect(shown(page).getByText(/^1 \/ \d\d$/)).toBeAttached();
   await page.getByRole("button", { name: "Convert to PDF" }).click();
   await expect(page.locator("li")).toContainText("Saved as a.pdf");
 
@@ -700,15 +740,129 @@ test("keeps contents with formulas readable, and links from other documents righ
   }
 });
 
-test("page numbers leave the preview where it is", async ({ app, page, dir }) => {
-  await answerDialogs(app, [[write(dir, "a.md", "# A\n\n# B")]]);
+test("shows the pages of the PDF", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", `# Title\n\n${"Some text.\n\n".repeat(60)}`);
+  const target = path.join(dir, "a.pdf");
+  await answerDialogs(app, [[source]], target);
   await page.getByRole("button", { name: "Add files…" }).click();
-  const preview = page.locator("#preview");
-  await expect(preview).toHaveAttribute("src", /mdpdf/);
-  const address = await preview.getAttribute("src");
+  const preview = page.frameLocator("#preview");
+  const pages = preview.locator(".page");
+  /** How wide the first page is for its height, and which part of it is to the left of the title. */
+  const measure = async () => {
+    const [sheet, title] = await Promise.all([pages.first(), shown(page).getByText("Title")].map((part) => part.boundingBox()));
+    // While a preview replaces another there is nothing to measure.
+    if (!sheet || !title) return { shape: 0, left: 0, top: 0 };
+    return { shape: sheet.width / sheet.height, left: (title.x - sheet.x) / sheet.width, top: sheet.y };
+  };
+  await expect(shown(page).getByText("Title")).toBeVisible();
+  const portrait = await measure();
+  expect(portrait.shape).toBeCloseTo(210 / 297, 2);
+  // The whole first page can be told apart from what surrounds it.
+  expect(portrait.top).toBeGreaterThan(5);
+  await expect(shown(page).getByText("1 / ")).toHaveCount(0);
+  const count = await pages.count();
+
   await page.getByLabel("Page numbers").check();
-  await page.waitForTimeout(500);
-  expect(await preview.getAttribute("src")).toBe(address);
+  await expect(shown(page).getByText(`1 / ${count}`)).toBeAttached();
+  await page.getByLabel("Margins").selectOption("wide");
+  await expect.poll(async () => (await measure()).left).toBeGreaterThan(portrait.left + 0.03);
+  await page.getByLabel("Page size").selectOption("Letter");
+  await page.getByLabel("Orientation").selectOption("landscape");
+  await expect.poll(async () => (await measure()).shape).toBeCloseTo(11 / 8.5, 2);
+
+  await page.getByRole("button", { name: "Convert to PDF" }).click();
+  await expect(page.getByText("Saved as a.pdf")).toBeVisible();
+  await expect(pages).toHaveCount((await readPdf(target)).pages.length);
+});
+
+test("shows the text of a document whose images never arrive", async ({ app, page, dir }) => {
+  await withEndlessImage(async (address) => {
+    await answerDialogs(app, [[write(dir, "a.md", `Readable\n\n![x](${address}) ![y](https://localhost:1/y.png)`)]]);
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect(shown(page).getByText("Readable")).toBeVisible();
+    await expect(page.getByRole("status")).toHaveText(
+      `Image could not be downloaded: https://localhost:1/y.png\nImage left out of the preview, because it takes too long to download: ${address}`,
+    );
+  });
+});
+
+test("tells screen readers what the preview shows, and links only what the PDF links", async ({ app, page, dir }) => {
+  const source = write(dir, "a.md", "# Main title\n\n[web link](https://example.com/) www.plain.com `https://code.example/x`\n\n| Head |\n|---|\n| Cell |");
+  await answerDialogs(app, [[source]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(shown(page).getByText("Main title")).toBeVisible();
+  const links = page.frameLocator("#preview").locator(".annotationLayer a");
+  await expect(links).toHaveCount(1);
+  await expect(links).toHaveAccessibleName("web link");
+  const session = await page.context().newCDPSession(page.frames().find((frame) => frame.url().startsWith("mdpdf:"))!);
+  await expect
+    .poll(async () => {
+      const { nodes } = await session.send("Accessibility.getFullAXTree");
+      return nodes.map(({ role, name }) => `${role?.value} ${name?.value}`);
+    })
+    .toEqual(expect.arrayContaining(["heading Main title", "columnheader Head", "cell Cell", "link web link"]));
+  // The text to select is over the text of the picture.
+  const page1 = (await page.frameLocator("#preview").locator(".page").boundingBox())!;
+  const title = (await shown(page).getByText("Main title").boundingBox())!;
+  expect((title.x - page1.x) / page1.width).toBeGreaterThan(0.05);
+});
+
+test("shows the preview apart from the app", async ({ app, page, dir }) => {
+  await answerDialogs(app, [[write(dir, "a.md", "Text")]]);
+  await page.getByRole("button", { name: "Add files…" }).click();
+  await expect(shown(page).getByText("Text")).toBeVisible();
+  const frame = page.frames().find((frame) => frame.url().startsWith("mdpdf:"))!;
+  expect(await frame.evaluate(() => [typeof window.api, window.origin])).toEqual(["undefined", "mdpdf://preview"]);
+});
+
+/** Runs with the address of an image that never arrives. */
+async function withEndlessImage(work: (address: string, asked: () => number) => Promise<void>): Promise<void> {
+  const sockets: Socket[] = [];
+  const server = createServer((socket) => void sockets.push(socket.on("error", () => {})));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await work(`https://127.0.0.1:${(server.address() as AddressInfo).port}/x.png`, () => sockets.length);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
+}
+
+test("closes at once while the preview waits for an image", async ({ app, page, dir }) => {
+  await withEndlessImage(async (address, asked) => {
+    await answerDialogs(app, [[write(dir, "a.md", `![x](${address})`)]]);
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect.poll(asked).toBeGreaterThan(0);
+    const exited = new Promise((resolve) => app.process().once("exit", () => resolve("closed")));
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())!.close()).catch(() => {});
+    // The image has 30 seconds to arrive.
+    expect(await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 15_000, "still open"))])).toBe("closed");
+  });
+});
+
+test("leaves a slow preview for the next one, and converts meanwhile", async ({ app, page, dir }) => {
+  await withEndlessImage(async (address, asked) => {
+    const slow = write(dir, "slow.md", `![x](${address})`);
+    const broken = write(dir, "broken.md", "Broken\n\n![x](https://localhost:1/x.png)");
+    const options: RenderOptions = { pageSize: "A4", landscape: false, onlineImages: true, dollarFormulas: true, pageNumbers: false, contents: false, style: "standard", margins: "normal" };
+    await answerDialogs(app, [[slow], [broken]]);
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect.poll(asked).toBeGreaterThan(0);
+    await expect(page.getByText("Preparing the preview…")).toBeVisible();
+    // Each document only gets the warnings of its own images.
+    const result = await page.evaluate(
+      ([source, output, options]) => window.api.convert(source, { kind: "file", path: output }, options),
+      [broken, path.join(dir, "broken.pdf"), options] as const,
+    );
+    expect(result).toMatchObject({ ok: true, warnings: ["Image could not be downloaded: https://localhost:1/x.png"] });
+    await expect(page.locator("main")).toHaveAttribute("aria-busy", "true");
+
+    await page.getByRole("button", { name: "Add files…" }).click();
+    await expect(shown(page).getByText("Broken")).toBeVisible();
+    await expect(page.getByText("Preparing the preview…")).toBeHidden();
+    // Only the window of the app is left.
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+  });
 });
 
 test("remembers the options for page numbers and contents", async ({ page }) => {
@@ -918,8 +1072,10 @@ test("leaves alone a table whose words fit almost exactly", async ({ app, page, 
   await page.getByLabel("Style").selectOption("Compact");
   await page.getByLabel("Margins").selectOption("Wide");
   await page.getByLabel("Orientation").selectOption("Landscape");
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
-  await expect(page.frameLocator("#preview").locator("table")).not.toHaveClass(/tight/);
+  await expect(shown(page).getByText("Department").first()).toBeVisible();
+  await expect((await openDocument()).locator("table")).not.toHaveClass(/tight/);
 });
 
 test("leaves room for long words in tables with many columns", async ({ app, page, dir }) => {
@@ -953,7 +1109,7 @@ test("closes the drawing page that crashes while it waits", async ({ app, page, 
   const pages = await app.evaluateHandle(({ app }) => {
     let crashed = () => {};
     const pages = { opened: 0, crash: new Promise<void>((resolve) => (crashed = resolve)) };
-    app.on("browser-window-created", (_event, { webContents }) => {
+    const prepare = (webContents: Electron.WebContents) => {
       if (++pages.opened > 1) return;
       webContents.once("render-process-gone", crashed);
       // A slow crash comes after the page was closed for being idle.
@@ -963,6 +1119,14 @@ test("closes the drawing page that crashes while it waits", async ({ app, page, 
         const result = await run(...args);
         setTimeout(() => webContents.isDestroyed() || webContents.forcefullyCrashRenderer(), 5);
         return result;
+      };
+    };
+    // Unlike this page, the documents to print do not come from a file.
+    app.on("browser-window-created", (_event, window) => {
+      const load = window.loadFile.bind(window);
+      window.loadFile = (...args) => {
+        prepare(window.webContents);
+        return load(...args);
       };
     });
     return pages;
@@ -993,8 +1157,10 @@ test("leaves alone the tables and headings that fit", async ({ app, page, dir })
   const source = write(dir, "a.md", `# Before ${formula} after\n\n|${" 1 |".repeat(16)}\n|${"---|".repeat(16)}\n|${" 2 |".repeat(16)}`);
   const target = path.join(dir, "a.pdf");
   await answerDialogs(app, [[source]], target);
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
-  await expect(page.frameLocator("#preview").locator("table")).not.toHaveClass(/tight/);
+  await expect(shown(page).getByText("Before")).toBeVisible();
+  await expect((await openDocument()).locator("table")).not.toHaveClass(/tight/);
   await page.getByRole("button", { name: "Convert to PDF" }).click();
   await expect(page.locator("li")).toContainText("Saved as a.pdf");
   const document = await getDocument({ data: new Uint8Array(readFileSync(target)), verbosity: 0 }).promise;
@@ -1013,15 +1179,18 @@ test("keeps what the author wrote visible in the classic style", async ({ app, p
   );
   await answerDialogs(app, [[source]]);
   await page.getByLabel("Style").selectOption("Classic");
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
-  const preview = page.frameLocator("#preview");
+  await expect(shown(page).getByText("Centered")).toBeVisible();
+  const document = await openDocument();
+  await document.emulateMedia({ media: "print" });
   for (const [text, style] of [["quoted", "normal"], ["code", "normal"], ["level", "normal"], ["plain", "italic"]] as const) {
-    await expect.soft(preview.getByText(text, { exact: true })).toHaveCSS("font-style", style);
+    await expect.soft(document.getByText(text, { exact: true })).toHaveCSS("font-style", style);
   }
-  await expect.soft(preview.getByRole("heading", { name: "Right" })).not.toHaveCSS("text-align", "center");
-  await expect.soft(preview.getByRole("heading", { name: "Centered" })).toHaveCSS("text-align", "center");
-  await expect.soft(preview.getByText("Header")).toHaveCSS("border-bottom-style", "solid");
-  await expect.soft(preview.getByText("Row")).toHaveCSS("border-bottom-style", "none");
+  await expect.soft(document.getByRole("heading", { name: "Right" })).not.toHaveCSS("text-align", "center");
+  await expect.soft(document.getByRole("heading", { name: "Centered" })).toHaveCSS("text-align", "center");
+  await expect.soft(document.getByText("Header")).toHaveCSS("border-bottom-style", "solid");
+  await expect.soft(document.getByText("Row")).toHaveCSS("border-bottom-style", "none");
 });
 
 test("fits on small screens", async ({ dir }) => {
@@ -1048,12 +1217,18 @@ test("keeps room for the files in the smallest window", async ({ app, page }) =>
 test("changes the preview with the style", async ({ app, page, dir }) => {
   await answerDialogs(app, [[write(dir, "a.md", "Text\n\n# A\n\n# B")]]);
   await page.getByLabel("Table of contents").check();
+  const openDocument = await watchDocuments(app, dir);
   await page.getByRole("button", { name: "Add files…" }).click();
-  const text = page.frameLocator("#preview").getByText("Text");
-  await expect(text).toHaveCSS("font-family", /^"Segoe UI"/);
+  await expect(shown(page).getByText("Text")).toBeVisible();
+  const width = async () => (await shown(page).getByText("Text").boundingBox())!.width;
+  const standard = await width();
+  await expect((await openDocument()).getByText("Text")).toHaveCSS("font-family", /^"Segoe UI"/);
   await page.getByLabel("Style").selectOption("Classic");
+  await expect.poll(width).not.toBeCloseTo(standard, 1);
+  const document = await openDocument();
+  const text = document.getByText("Text");
   await expect(text).toHaveCSS("font-family", /^Cambria/);
-  const entry = page.frameLocator("#preview").getByRole("link", { name: "A" });
+  const entry = document.getByRole("link", { name: "A" });
   await expect(entry).toHaveCSS("color", await text.evaluate((element) => getComputedStyle(element).color));
 });
 
@@ -1081,10 +1256,11 @@ test("links files and the PDFs converted together", async ({ app, page, dir }) =
   });
   await page.getByRole("button", { name: "Add files…" }).click();
   const preview = page.frameLocator("#preview");
-  await preview.getByRole("link", { name: "next" }).click();
+  await expect(shown(page).getByText("next")).toBeVisible();
+  for (const link of await preview.locator(".linkAnnotation a").all()) await link.dispatchEvent("click");
   await page.waitForTimeout(300);
   expect(await app.evaluate(() => (globalThis as { opened?: string[] }).opened)).toEqual([]);
-  await expect(preview.getByRole("link", { name: "next" })).toBeVisible();
+  await expect(shown(page).getByText("next")).toBeVisible();
 
   await page.getByRole("button", { name: "Convert 2 files to PDF" }).click();
   await expect(page.getByText("Saved as second (1).pdf")).toBeVisible();
@@ -1107,10 +1283,10 @@ test("can turn formulas between dollar signs off, and remembers it", async ({ ap
   const source = write(dir, "a.md", "From $a to b$ here");
   await answerDialogs(app, [[source]]);
   await page.getByRole("button", { name: "Add files…" }).click();
-  const preview = page.frameLocator("#preview");
-  await expect(preview.locator(".katex")).toHaveCount(1);
+  await expect(shown(page).getByText("From")).toBeVisible();
+  await expect(shown(page).getByText("$")).toHaveCount(0);
   await page.getByLabel("Read $…$ as formulas").uncheck();
-  await expect(preview.getByText("From $a to b$ here")).toBeVisible();
+  await expect(shown(page).getByText("From $a to b$ here")).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("Read $…$ as formulas")).not.toBeChecked();
 });

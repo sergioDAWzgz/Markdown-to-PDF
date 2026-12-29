@@ -1,0 +1,9 @@
+@import "pdfjs-dist/web/pdf_viewer.css";
+
+:root { color-scheme: light dark; }
+body { margin: 0; background: light-dark(#dfe2e6, #131518); }
+#container { position: absolute; inset: 0; overflow: auto; outline: none; }
+.pdfViewer { --page-margin: 12px auto; --page-border: none; padding-bottom: 1px; }
+.pdfViewer .page { box-shadow: 0 1px 5px rgb(0 0 0 / .35); }
+/* Without a box of their own, Chromium leaves the headings and paragraphs of screen readers empty. */
+.pdfViewer .textLayer .markedContent { display: inline; position: static; }

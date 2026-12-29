@@ -12,6 +12,17 @@ const results = await Promise.all([
   build({ ...node, entryPoints: ["src/main/preload.ts"], outfile: "dist/preload.cjs" }),
   build({ ...shared, platform: "browser", target: "chrome140", entryPoints: ["src/renderer/renderer.ts"], outfile: "dist/renderer.js" }),
   build({ ...shared, platform: "browser", target: "chrome140", entryPoints: ["src/drawing/page.ts"], outfile: "dist/drawing.js" }),
+  build({
+    ...shared,
+    platform: "browser",
+    target: "chrome140",
+    format: "esm",
+    entryPoints: ["src/preview/preview.ts", "src/preview/preview.css"],
+    outdir: "dist/preview",
+    loader: { ".svg": "dataurl", ".gif": "dataurl" },
+  }),
+  cp("src/preview/index.html", "dist/preview/index.html"),
+  cp("node_modules/pdfjs-dist/build/pdf.worker.min.mjs", "dist/preview/worker.js"),
   cp("src/drawing/index.html", "dist/drawing.html"),
   cp("src/renderer/index.html", "dist/index.html"),
   cp("src/renderer/styles.css", "dist/styles.css"),
@@ -31,12 +42,21 @@ async function writeMathCss() {
   await writeFile("dist/katex.css", css);
 }
 
+/** Code from others inside the worker of pdf.js, whose licenses are not at the root of the package. */
+const PDFJS_LICENSES = [
+  "node_modules/pdfjs-dist/wasm/LICENSE_PDFJS_QCMS",
+  "node_modules/pdfjs-dist/wasm/LICENSE_PDFJS_OPENJPEG",
+  "scripts/LICENSE_BROTLI",
+];
+
 /** The licenses of the bundled packages require shipping their text. */
 async function notice(folder) {
   const { name, version, license } = JSON.parse(await readFile(path.join(folder, "package.json"), "utf8"));
   const files = (await readdir(folder)).filter((entry) => /^(licen[cs]e|copying|notice|third[-_]?party)/i.test(entry));
   if (!files.some((entry) => /^(licen[cs]e|copying)/i.test(entry))) throw new Error(`${name} has no license file; add its notice before shipping it.`);
-  const texts = await Promise.all(files.sort().map((file) => readFile(path.join(folder, file), "utf8")));
+  const paths = files.sort().map((file) => path.join(folder, file));
+  if (name === "pdfjs-dist") paths.push(...PDFJS_LICENSES);
+  const texts = await Promise.all(paths.map((file) => readFile(file, "utf8")));
   return `${name} ${version} (${license})\n\n${texts.map((text) => text.trim()).join("\n\n")}\n`;
 }
 

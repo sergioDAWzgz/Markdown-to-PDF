@@ -13,14 +13,7 @@ export interface Output {
   pdfs: Record<string, string>;
 }
 
-const ENDS_IN_INVALID = /^https:\/\/[\da-f-]{36}\.invalid\//;
-
 export const resolveWebLink: ResolveLink = (href) => (/^(#|https?:|mailto:)/i.test(href) ? href : undefined);
-
-/** Tells the links to files, which only work once they are in the PDF. */
-export function isFileLink(url: string): boolean {
-  return ENDS_IN_INVALID.test(url);
-}
 
 // Parentheses delimit text in a PDF.
 function encodeParenthesis(character: string): string {

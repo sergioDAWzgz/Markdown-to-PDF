@@ -4,13 +4,13 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from "electr
 import type { Api, Destination, RenderOptions, Result } from "../api";
 import { renderFile, type RenderedFile, type Renderers } from "../core/convert";
 import { MARKDOWN_EXTENSIONS } from "../core/markdown-files";
-import { isFileLink, restoreLinks, type Output } from "../core/links";
+import { restoreLinks, type Output } from "../core/links";
 import { pagesOfPlaces } from "../core/places";
 import { pdfName, planNames, replaceFile, writeWithoutOverwriting } from "../core/output";
-import { isDocumentUrl, publishDocument, registerDocumentScheme, serveDocuments } from "./documents";
+import { isPreviewUrl, publishPreview, registerDocumentScheme, serveDocuments } from "./documents";
 import { createDownloader } from "./download";
 import { draw, findHardToRead, measureTables } from "./drawing";
-import { printToPdf, type PrintedPdf } from "./pdf";
+import { printToPdf, type PrintedPdf, type PrintLimits } from "./pdf";
 
 type Handlers = { [K in Exclude<keyof Api, "droppedPath" | "onActiveChange">]: Api[K] };
 
@@ -54,6 +54,7 @@ async function save(source: string, destination: Destination, data: Uint8Array):
   return destination.path;
 }
 
+const PREVIEW_IMAGES_MS = 5000;
 const MAX_REMEMBERED_PLACES = 500;
 const remembered = new Map<string, Map<string, number>>();
 
@@ -73,13 +74,17 @@ function rememberPlaces(key: string, pdf: Buffer): Map<string, number> {
  * The pages for the table of contents are only known once the document is printed, so it is printed
  * again with them. An image that only loads the second time may move the text, so that is checked.
  */
-async function print({ document, withPages }: RenderedFile, options: RenderOptions): Promise<PrintedPdf> {
-  let pdf = await printToPdf(document, options);
+async function print(
+  { document, withPages }: RenderedFile,
+  options: RenderOptions,
+  limits?: PrintLimits,
+): Promise<PrintedPdf> {
+  let pdf = await printToPdf(document, options, limits);
   let printed = document;
   for (let tries = 0; withPages && tries < 2; tries++) {
     const numbered = withPages(pagesOfPlaces(pdf.data));
     if (numbered === printed) break;
-    pdf = await printToPdf(numbered, options);
+    pdf = await printToPdf(numbered, options, limits);
     printed = numbered;
   }
   return pdf;
@@ -101,6 +106,9 @@ async function findPlaces(source: string, options: RenderOptions, output: Output
 
 function createHandlers(window: BrowserWindow): Handlers {
   let releasePreview = (): void => {};
+  let previewing = new AbortController();
+  // A preview that waits for its images would keep the app open.
+  window.on("closed", () => previewing.abort());
   return {
     async openFiles() {
       const { filePaths } = await dialog.showOpenDialog(window, {
@@ -111,11 +119,18 @@ function createHandlers(window: BrowserWindow): Handlers {
     },
     preview: (source, options) =>
       attempt(async () => {
-        const { document, warnings } = await renderFile(source, options, renderers);
+        // The window only shows the last preview it asks for.
+        previewing.abort();
+        previewing = new AbortController();
+        const { signal } = previewing;
+        const rendered = await renderFile(source, options, renderers);
+        const pdf = await print(rendered, options, { signal, imagesMs: PREVIEW_IMAGES_MS });
+        signal.throwIfAborted();
+        restoreLinks(pdf.data, rendered.linkMarker);
         releasePreview();
-        const { url, release } = publishDocument(document, options);
+        const { url, release } = publishPreview(pdf.data);
         releasePreview = release;
-        return { url, warnings };
+        return { url, warnings: [...rendered.warnings, ...pdf.warnings] };
       }),
     async chooseDestination(sources) {
       // The images of a document may have changed since the last batch.
@@ -207,9 +222,9 @@ function createWindow(): void {
   // Links in the preview open in the browser; nothing may replace the app or the preview.
   // The page's frame-src must allow these schemes, or they are blocked before reaching this event.
   window.webContents.on("will-frame-navigate", (event) => {
-    if (!event.isMainFrame && isDocumentUrl(event.url)) return;
+    if (!event.isMainFrame && isPreviewUrl(event.url)) return;
     event.preventDefault();
-    if (/^(https?|mailto):/i.test(event.url) && !isFileLink(event.url)) void shell.openExternal(event.url);
+    if (/^(https?|mailto):/i.test(event.url)) void shell.openExternal(event.url);
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
